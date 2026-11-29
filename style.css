@@ -94,3 +94,5 @@ section h2{font-size:19px}
 .gametile .gdot{width:38px;height:38px;border-radius:12px;background:var(--gc);color:var(--gi);display:grid;place-items:center;font-weight:800;font-size:18px}
 .gametile .gname{font-weight:700}
 .gametile.soon{opacity:.45;cursor:default}
+.qrbox{background:#fff;border-radius:16px;padding:10px;width:min(78vw,320px);aspect-ratio:1;display:grid;place-items:center}
+.qrbox svg{width:100%;height:100%;display:block}

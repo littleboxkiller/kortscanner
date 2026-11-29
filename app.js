@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '26';
+const APP_VERSION = '27';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 const CONDS = ['Mint','Near Mint','Let brugt','Brugt','Slidt','Gradet (PSA/BGS/CGC)'];
@@ -723,8 +723,10 @@ function rcRow(row){
 function vVenner(){
   const inc = incomingReq(), out = outgoingReq(), fr = acceptedFriends();
   return `<div class="col"><h1>Venner</h1>
-  <div class="box col"><h3>Find venner</h3><input class="i" type="search" data-f="fq" value="${esc(S.fq)}" placeholder="Søg brugernavn" aria-label="Søg brugernavn" autocapitalize="none"><div id="fhits" class="col" style="gap:6px">${fhitsHtml()}</div>
-  ${S.profile ? `<span class="tiny mut">Dit brugernavn er <b>@${esc(S.profile.username)}</b> – giv det til dine venner.</span>` : ''}</div>
+  <div class="box col"><h3>Tilføj venner</h3>
+  <div class="grid2"><button class="btn" data-act="myQr">Min QR-kode</button><button class="btn ghost" data-act="scanQr">Scan QR-kode</button></div>
+  ${S.profile ? `<div class="row between" style="align-items:center"><span class="small">Din vennekode: <b>@${esc(S.profile.username)}</b></span><button class="btn text small" data-act="copyCode" style="min-height:36px">Kopiér</button></div>` : ''}
+  <input class="i" type="search" data-f="fq" value="${esc(S.fq)}" placeholder="Skriv en vens vennekode, f.eks. @kortsamler" aria-label="Vennekode" autocapitalize="none"><div id="fhits" class="col" style="gap:6px">${fhitsHtml()}</div></div>
   ${inc.length ? `<div class="col" style="gap:8px"><h3>Venneanmodninger</h3>${inc.map(f => `<div class="li">${avatar(S.profiles[f.requester], 40)}<div class="grow"><div class="b">${esc(pname(f.requester))}</div><div class="tiny mut">${esc(puser(f.requester))}</div></div><button class="btn" data-act="fAccept" data-v="${f.id}" style="min-height:40px">Accepter</button><button class="btn text" data-act="fRemove" data-v="${f.id}">Afvis</button></div>`).join('')}</div>` : ''}
   <div class="col" style="gap:8px"><h3>Dine venner (${fr.length})</h3>
   ${fr.length ? fr.map(id => `<button class="li" data-act="openFriend" data-v="${esc(id)}">${avatar(S.profiles[id], 40)}<div class="grow"><div class="b">${esc(pname(id))}</div><div class="tiny mut">${esc(puser(id))}</div></div><span class="mut">›</span></button>`).join('') : '<div class="box"><p class="mut small" style="margin:0">Du har ingen venner i appen endnu. Søg efter deres brugernavn ovenfor.</p></div>'}</div>
@@ -738,6 +740,88 @@ function fhitsHtml(){
     const state = rel ? (rel.status === 'accepted' ? '<span class="tiny b up">Ven</span>' : '<span class="tiny mut">Anmodning sendt</span>') : `<button class="btn" data-act="fAdd" data-v="${esc(p.id)}" style="min-height:40px">Tilføj</button>`;
     return `<div class="li">${avatar(p, 36)}<div class="grow"><div class="b">${esc(p.display_name || p.username)}</div><div class="tiny mut">@${esc(p.username)}</div></div>${state}</div>`;
   }).join('');
+}
+/* ---------- vennekoder og QR-koder ---------- */
+const QR_LIB = 'lib/qrcode.js'; // QR Code Generator (MIT, Kazuhiko Arase)
+const JSQR_LIB = 'lib/jsQR.js'; // jsQR (Apache 2.0, Cosmo Wolfe)
+function loadLib(src, name){ return window[name] ? Promise.resolve(window[name]) : new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.async = true; sc.onload = () => window[name] ? res(window[name]) : rej(new Error('lib')); sc.onerror = () => rej(new Error('lib')); document.head.appendChild(sc); }); }
+const friendLink = u => location.origin + location.pathname + '#f=' + encodeURIComponent(u);
+// finder et brugernavn i det, en QR-kode indeholder (et link med #f=navn, eller bare @navn)
+function codeToUser(t){
+  t = String(t || '').trim();
+  const m = t.match(/[#&?]f=([a-z0-9_.%]+)/i); if (m) return decodeURIComponent(m[1]).toLowerCase();
+  const u = t.replace(/^@/, '').toLowerCase(); return /^[a-z0-9_.]{3,20}$/.test(u) ? u : '';
+}
+function vMyQr(){
+  const p = S.profile || {};
+  return `<div class="col">${back('Venner')}
+  <div class="box col" style="align-items:center;text-align:center;gap:10px">
+    ${avatar(p, 56)}<h2 style="margin:0">${esc(p.display_name || p.username || '')}</h2><span class="mut">@${esc(p.username || '')}</span>
+    <div id="qrBox" class="qrbox" aria-label="QR-kode med din vennekode">${spinner('Laver QR-koden …')}</div>
+    <p class="small mut" style="margin:0">Lad din ven åbne Kortscanner, gå til <b>Venner → Scan QR-kode</b> og scanne koden.</p></div>
+  <div class="grid2"><button class="btn ghost" data-act="copyCode">Kopiér vennekode</button><button class="btn ghost" data-act="shareCode">Del link</button></div></div>`;
+}
+async function drawMyQr(){
+  const box = $('#qrBox'); if (!box || !S.profile) return;
+  try {
+    const qrcode = await loadLib(QR_LIB, 'qrcode');
+    const q = qrcode(0, 'M'); q.addData(friendLink(S.profile.username)); q.make();
+    const b = $('#qrBox'); if (b) b.innerHTML = q.createSvgTag({cellSize:8, margin:3, scalable:true});
+  } catch(e){ const b = $('#qrBox'); if (b) b.innerHTML = '<p class="small down">QR-koden kunne ikke laves. Tjek internetforbindelsen. Din ven kan i stedet skrive din vennekode.</p>'; }
+}
+let qrStream = null, qrTimer = null;
+function stopQrScan(){ clearInterval(qrTimer); qrTimer = null; if (qrStream){ qrStream.getTracks().forEach(t => t.stop()); qrStream = null; } }
+function vScanQr(){
+  return `<div class="col">${back('Venner')}<h1>Scan vens QR-kode</h1>
+  <div class="cam"><video id="qrVid" playsinline muted autoplay></video><div class="frame" style="aspect-ratio:1;height:70%"></div><div class="msg">${esc(S.qrMsg || 'Hold vennens QR-kode inden for rammen')}</div></div>
+  <p class="small mut" style="margin:0">Din ven finder sin kode under <b>Venner → Min QR-kode</b>.</p></div>`;
+}
+async function startQrScan(){
+  stopQrScan(); S.qrMsg = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ S.qrMsg = 'Kameraet kan ikke bruges her. Skriv vennekoden i stedet.'; render(); return; }
+  try { qrStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}, audio:false}); }
+  catch(e){ S.qrMsg = 'Appen fik ikke lov til at bruge kameraet. Tillad kameraet i telefonens indstillinger, eller skriv vennekoden.'; render(); return; }
+  if (!S.view || S.view.type !== 'scanqr'){ stopQrScan(); return; }
+  const vid = $('#qrVid'); if (!vid){ stopQrScan(); return; }
+  vid.srcObject = qrStream; vid.play().catch(() => {});
+  let det = null; try { if ('BarcodeDetector' in window){ const f = await BarcodeDetector.getSupportedFormats(); if (f.includes('qr_code')) det = new BarcodeDetector({formats:['qr_code']}); } } catch(e){}
+  let jsQR = null; if (!det){ try { jsQR = await loadLib(JSQR_LIB, 'jsQR'); } catch(e){ S.qrMsg = 'QR-læseren kunne ikke hentes. Tjek internettet.'; render(); return; } }
+  const cv = document.createElement('canvas'), g = cv.getContext('2d', {willReadFrequently:true});
+  let busy = false;
+  qrTimer = setInterval(async () => {
+    const v2 = $('#qrVid'); if (busy || !v2 || !v2.videoWidth) return; busy = true;
+    try {
+      let text = '';
+      if (det){ const r = await det.detect(v2); if (r && r[0]) text = r[0].rawValue; }
+      else { const k = Math.min(1, 640 / v2.videoWidth); cv.width = Math.round(v2.videoWidth * k); cv.height = Math.round(v2.videoHeight * k); g.drawImage(v2, 0, 0, cv.width, cv.height); const im = g.getImageData(0, 0, cv.width, cv.height); const r = jsQR(im.data, im.width, im.height, {inversionAttempts:'dontInvert'}); if (r) text = r.data; }
+      if (text){
+        const u = codeToUser(text);
+        if (u){ stopQrScan(); if (navigator.vibrate) navigator.vibrate(60); openAddFriend(u); return; }
+        S.qrMsg = 'Det er ikke en Kortscanner-vennekode.'; const m = document.querySelector('.cam .msg'); if (m) m.textContent = S.qrMsg;
+      }
+    } catch(e){}
+    busy = false;
+  }, 250);
+}
+async function openAddFriend(username){
+  go({type:'addfriend', u:username});
+  const {data} = await sb.from('profiles').select('id,username,display_name,color').eq('username', username).maybeSingle();
+  if (!S.view || S.view.type !== 'addfriend' || S.view.u !== username) return;
+  S.view.p = data || false; if (data) S.profiles[data.id] = S.profiles[data.id] || data;
+  render();
+}
+function vAddFriend(){
+  const v = S.view;
+  if (v.p === undefined) return `<div class="col">${back('Venner')}${spinner('Finder ' + esc('@' + v.u) + ' …')}</div>`;
+  if (!v.p) return `<div class="col">${back('Venner')}<div class="box col"><h2>Ingen bruger fundet</h2><p class="small mut" style="margin:0">Der er ingen med vennekoden @${esc(v.u)}.</p><button class="btn" data-act="scanQr">Scan igen</button></div></div>`;
+  const p = v.p, rel = S.friends.find(f => otherOf(f) === p.id);
+  const me = user && p.id === user.id;
+  const action = me ? '<p class="small mut" style="margin:0">Det er din egen kode.</p>'
+    : rel && rel.status === 'accepted' ? `<p class="up b" style="margin:0">I er allerede venner.</p><button class="btn ghost" data-act="openFriend" data-v="${esc(p.id)}">Se ${esc(p.display_name || p.username)}s samling</button>`
+    : rel && rel.addressee === user.id ? `<button class="btn" data-act="fAccept" data-v="${esc(rel.id)}">Accepter venneanmodning</button>`
+    : rel ? '<p class="small mut" style="margin:0">Du har sendt en venneanmodning. Den venter på svar.</p>'
+    : `<button class="btn full" data-act="fAdd" data-v="${esc(p.id)}">Tilføj som ven</button>`;
+  return `<div class="col">${back('Venner')}<div class="box col" style="align-items:center;text-align:center;gap:10px">${avatar(p, 72)}<h2 style="margin:0">${esc(p.display_name || p.username)}</h2><span class="mut">@${esc(p.username)}</span>${action}</div></div>`;
 }
 function vFriend(){
   const fv = S.friendView, id = S.view.id;
@@ -888,11 +972,13 @@ function vHome(){
 function render(){
   if (!user) return;
   const app = $('#app'); const v = S.view;
+  if (v && v.type === 'scanqr' && qrStream && $('#qrVid')){ updateBadges(); return; } // QR-kameraet tegnes ikke om
+  if (!(v && v.type === 'scanqr')) stopQrScan();
   // mens live-kameraet kører, tegnes siden ikke om (ellers blinker det)
   if (!v && !S.sheet && S.tab === 'scan' && S.scan.phase === 'live' && stream && $('#vid') && app.dataset.live === '1'){ updateBadges(); return; }
   app.dataset.live = (!v && S.tab === 'scan' && S.scan.phase === 'live') ? '1' : '';
   let html;
-  if (v){ html = v.type === 'card' ? vCard() : v.type === 'entry' ? vEntry() : v.type === 'set' ? vSet() : v.type === 'sell' ? vSell() : v.type === 'receipt' ? vReceipt() : v.type === 'friend' ? vFriend() : ''; }
+  if (v){ html = v.type === 'card' ? vCard() : v.type === 'entry' ? vEntry() : v.type === 'set' ? vSet() : v.type === 'sell' ? vSell() : v.type === 'receipt' ? vReceipt() : v.type === 'friend' ? vFriend() : v.type === 'myqr' ? vMyQr() : v.type === 'scanqr' ? vScanQr() : v.type === 'addfriend' ? vAddFriend() : ''; }
   else html = ({home:vHome, scan:vScan, sog:vSog, saet:vSaet, stat:vStat, venner:vVenner, kvit:vKvit, profil:vProfil, noter:vNoter})[S.tab]?.() ?? vSamling();
   // kameraet må ikke tegnes om (det blinker og mister billedet), så vi flytter det levende video-element over i den nye side
   const oldVid = $('#vid');
@@ -904,6 +990,7 @@ function render(){
     else { vid.srcObject = stream; vid.play().catch(() => {}); }
   }
   if (!v && S.tab === 'scan' && S.scan.phase === 'crop') bindCrop();
+  if (v && v.type === 'myqr') drawMyQr();
   updateBadges();
 }
 function go(view){ S.view = view; S.delArm = false; render(); window.scrollTo(0, 0); }
@@ -1459,6 +1546,10 @@ document.addEventListener('click', async ev => {
     case 'toSearch': S.tab = 'sog'; S.view = null; render(); return;
     case 'add': addCard(); return;
     case 'quickAdd': quickAdd(); return;
+    case 'myQr': go({type:'myqr'}); return;
+    case 'scanQr': S.qrMsg = ''; go({type:'scanqr'}); startQrScan(); return;
+    case 'copyCode': { const c = '@' + (S.profile && S.profile.username || ''); try { await navigator.clipboard.writeText(c); toast('Vennekoden ' + c + ' er kopieret.'); } catch(e){ toast('Din vennekode er ' + c); } return; }
+    case 'shareCode': { const u = S.profile && S.profile.username; if (!u) return; const url = friendLink(u); if (navigator.share){ try { await navigator.share({title:'Bliv ven med mig på Kortscanner', text:'Min vennekode er @' + u, url}); } catch(e){} } else { try { await navigator.clipboard.writeText(url); toast('Linket er kopieret.'); } catch(e){ toast(url); } } return; }
     case 'pickGame': gamePicker(() => { chrome(true); S.view = null; S.tab = 'home'; render(); loadHome(); }); return;
     case 'plusOne': { const e = entry(S.view.id); if (e){ e.qty = (+e.qty || 1) + 1; save(); render(); toast('Du har nu ' + e.qty + ' stk. af ' + e.name + '.'); } return; }
     case 'move': entry(S.view.id).coll = v; save(); break;
@@ -1481,7 +1572,7 @@ document.addEventListener('click', async ev => {
       if (a === 'shareR') navigator.share({title:'Kvittering ' + r.no, text:receiptText(r)}).catch(() => {});
       else (navigator.clipboard ? navigator.clipboard.writeText(receiptText(r)) : Promise.reject()).then(() => toast('Kvitteringen er kopieret.'), () => toast('Kunne ikke kopiere.'));
       return; }
-    case 'fAdd': { const {error} = await sb.from('friendships').insert({requester:user.id, addressee:v}); if (error) toast(/duplicate|unique/i.test(error.message) ? 'I er allerede forbundet, eller der ligger en anmodning.' : 'Kunne ikke sende anmodningen.'); else toast('Venneanmodning sendt.'); await loadSocial(); const bx = $('#fhits'); if (bx) bx.innerHTML = fhitsHtml(); return; }
+    case 'fAdd': { const {error} = await sb.from('friendships').insert({requester:user.id, addressee:v}); if (error) toast(/duplicate|unique/i.test(error.message) ? 'I er allerede forbundet, eller der ligger en anmodning.' : 'Kunne ikke sende anmodningen.'); else toast('Venneanmodning sendt.'); if (S.view && S.view.type === 'addfriend'){ await loadSocial(); render(); } await loadSocial(); const bx = $('#fhits'); if (bx) bx.innerHTML = fhitsHtml(); return; }
     case 'fAccept': { const {error} = await sb.from('friendships').update({status:'accepted'}).eq('id', +v); if (error) toast('Kunne ikke acceptere.'); else toast('I er nu venner.'); loadSocial(); return; }
     case 'fRemove': { await sb.from('friendships').delete().eq('id', +v); loadSocial(); return; }
     case 'openFriend': openFriend(v); return;
@@ -1599,6 +1690,8 @@ function gamePicker(then){
 }
 
 let started = false;
+// link fra en vens QR-kode (#f=brugernavn) huskes, til man er logget ind
+(() => { const m = location.hash.match(/[#&]f=([a-z0-9_.%]+)/i); if (m){ try { sessionStorage.setItem('kortscanner.addf', decodeURIComponent(m[1]).toLowerCase()); } catch(e){} history.replaceState(null, '', location.pathname + location.search); } })();
 // kommer man fra et link i en mail (bekræft konto / ny adgangskode), skal man ikke logge ind igen med det samme
 const fromEmailLink = /access_token|type=(recovery|signup|magiclink)|[?&]code=/.test(location.hash + location.search);
 async function start(){
@@ -1625,6 +1718,8 @@ async function enterApp(u){
   S.profile = prof || {id:u.id, username:'', share_collection:true}; S.profiles[u.id] = S.profile;
   chrome(true);
   S.view = null; S.tab = 'home'; render(); loadHome(); loadFx();
+  let addf = ''; try { addf = sessionStorage.getItem('kortscanner.addf') || ''; sessionStorage.removeItem('kortscanner.addf'); } catch(e){}
+  if (addf){ S.tab = 'venner'; loadSocial().then(() => openAddFriend(addf)); }
   if (!entered){
     entered = true;
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});

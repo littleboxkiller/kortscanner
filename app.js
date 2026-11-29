@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '25';
+const APP_VERSION = '26';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 const CONDS = ['Mint','Near Mint','Let brugt','Brugt','Slidt','Gradet (PSA/BGS/CGC)'];
@@ -20,6 +20,20 @@ const SERIES = [['all','Alle serier'],['me','Mega Evolution'],['sv','Scarlet & V
 const PRICE_BANDS = [['all','Alle priser',0,Infinity],['u100','Under 100 kr',0,100],['m500','100–500 kr',100,500],['m2000','500–2.000 kr',500,2000],['o2000','Over 2.000 kr',2000,Infinity]];
 const COLORS = ['#FFCB3D','#FF7A59','#3DD68C','#5AA9FF','#B28DFF','#FF6FB5','#2EC4B6','#C0C6D0'];
 const STORE_KEY = 'kortscanner.v1';
+// Korttyper (spil). Nye spil tilføjes her – sæt ready:true, når appen kan finde kort og priser til det.
+const GAMES = [
+  {id:'pokemon', name:'Pokémon', ready:true, color:'#FFCB05', ink:'#1a1a1a', note:'Kort, priser og AI-scanning'},
+  {id:'yugioh', name:'Yu-Gi-Oh!', ready:false, color:'#8B5CF6', ink:'#fff'},
+  {id:'mtg', name:'Magic: The Gathering', ready:false, color:'#F97316', ink:'#fff'},
+  {id:'onepiece', name:'One Piece', ready:false, color:'#EF4444', ink:'#fff'},
+  {id:'lorcana', name:'Disney Lorcana', ready:false, color:'#3B82F6', ink:'#fff'},
+  {id:'digimon', name:'Digimon', ready:false, color:'#06B6D4', ink:'#fff'},
+  {id:'fab', name:'Flesh and Blood', ready:false, color:'#B91C1C', ink:'#fff'},
+];
+const GAME_KEY = 'kortscanner.game';
+const gameById = id => GAMES.find(g => g.id === id) || GAMES[0];
+const curGame = () => { let g = ''; try { g = localStorage.getItem(GAME_KEY) || ''; } catch(e){} const x = GAMES.find(y => y.id === g && y.ready); return x || GAMES.find(y => y.ready); };
+const gameOf = e => (e && e.game) || 'pokemon'; // gamle kort uden spil er Pokémon
 
 /* ---------- state ---------- */
 const S = {
@@ -749,6 +763,8 @@ function vProfil(){
   <label class="f">Visningsnavn<input class="i" data-p="display_name" value="${esc(p.display_name || '')}" maxlength="40" placeholder="Valgfrit, f.eks. dit fornavn"></label>
   <div class="col" style="gap:6px"><span class="small b mut">Farve</span><div class="row wrapr">${COLORS.map(c => `<button class="swatch" data-act="color" data-v="${c}" aria-label="Vælg farve" aria-pressed="${p.color === c}" style="background:${c}"></button>`).join('')}</div></div>
   <button class="li" data-act="toggleShare" aria-pressed="${!!p.share_collection}" style="border:1px solid var(--line)"><span style="width:24px;height:24px;border-radius:6px;border:2px solid ${p.share_collection ? 'var(--acc)' : 'var(--mut)'};background:${p.share_collection ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none" aria-hidden="true">${p.share_collection ? '✓' : ''}</span><span><b>Del min samling med venner</b><br><span class="tiny mut">Venner kan se dine kort og din ønskeliste – aldrig købspriser eller noter.</span></span></button></div>
+  <div class="box col"><h3>Korttype</h3><p class="small mut" style="margin:0">Du samler på: <b>${esc(curGame().name)}</b>. Flere korttyper kommer senere.</p><button class="btn ghost" data-act="pickGame">Skift korttype</button></div>
+  <div class="box col"><h3>Log ind</h3><p class="small mut" style="margin:0">${remembered() ? 'Du er husket på denne telefon i 7 dage efter sidste brug.' : 'Du skal logge ind igen, når appen lukkes. Vælg "Husk mig" ved næste login for at blive husket i 7 dage.'}</p></div>
   <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="venner">Venner</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button><button class="btn ghost" data-act="tab" data-v="noter">Beskeder</button></div>
   <div class="box col"><h3>Skift adgangskode</h3><label class="f">Ny adgangskode<input class="i" type="password" id="newPass" autocomplete="new-password" minlength="8"></label><span class="tiny mut">Mindst 8 tegn.</span><button class="btn ghost" data-act="changePass">Gem ny adgangskode</button></div>
   <div class="box col"><h3>Læg appen på hjemmeskærmen</h3><p class="small mut" style="margin:0"><b>iPhone:</b> tryk på Del-knappen i Safari og vælg “Føj til hjemmeskærm”.<br><b>Android:</b> tryk på menuen ⋮ i Chrome og vælg “Installer app”.</p></div>
@@ -1348,7 +1364,7 @@ function quickAdd(){
   const {id, lang} = S.view, c = cached(id, lang); if (!c) return;
   const vars = Object.keys(c.variants || {}).filter(k => c.variants[k] && VARIANTS[k]);
   const e = {id:uid(), cardId:c.id, api:lang || 'en', name:c.name, setId:c.set && c.set.id, setName:c.set && c.set.name, localId:c.localId, official:c.set && c.set.cardCount && c.set.cardCount.official,
-    image:c.image || '', rarity:c.rarity || '', coll:'binder', qty:1, cond:'Near Mint', variant:vars[0] || 'normal', lang:lang === 'ja' ? 'Japansk' : 'Engelsk', buy:0, manual:0, note:'', added:new Date().toISOString()};
+    image:c.image || '', rarity:c.rarity || '', game:curGame().id, coll:'binder', qty:1, cond:'Near Mint', variant:vars[0] || 'normal', lang:lang === 'ja' ? 'Japansk' : 'Engelsk', buy:0, manual:0, note:'', added:new Date().toISOString()};
   applyPrice(e, c);
   S.data.entries.push(e); save(); render();
   toast(c.name + ' er lagt i Binderen.');
@@ -1356,7 +1372,7 @@ function quickAdd(){
 function addCard(){
   const {id, lang} = S.view, c = cached(id, lang); if (!c) return;
   const e = {id:uid(), cardId:c.id, api:lang || 'en', name:c.name, setId:c.set && c.set.id, setName:c.set && c.set.name, localId:c.localId, official:c.set && c.set.cardCount && c.set.cardCount.official,
-    image:c.image || '', rarity:c.rarity || '', coll:$('#aColl').value, qty:Math.max(1, parseInt($('#aQty').value) || 1), cond:$('#aCond').value, variant:$('#aVar').value, lang:$('#aLang').value,
+    image:c.image || '', rarity:c.rarity || '', game:curGame().id, coll:$('#aColl').value, qty:Math.max(1, parseInt($('#aQty').value) || 1), cond:$('#aCond').value, variant:$('#aVar').value, lang:$('#aLang').value,
     buy:Math.max(0, parseInt($('#aBuy').value) || 0), manual:0, note:'', added:new Date().toISOString()};
   if ($('#aCo').value){ e.grade = {co:$('#aCo').value, g:$('#aG').value}; e.cond = 'Gradet (PSA/BGS/CGC)'; }
   applyPrice(e, c); applyGraded(e);
@@ -1392,7 +1408,7 @@ async function answerReceipt(ok){
   row.status = ok ? 'confirmed' : 'rejected';
   if (ok){
     const d = row.data;
-    const e = {id:uid(), cardId:d.cardId, api:d.api || 'en', name:d.name, setId:d.setId, setName:d.setName, localId:d.localId, official:d.official, image:d.image || '', rarity:d.rarity || '', coll:'binder', qty:d.qty, cond:d.cond || 'Near Mint', variant:d.variant || 'normal', lang:'Engelsk', buy:d.unit, manual:0, note:'Købt af ' + pname(row.seller) + ' (' + d.no + ')', added:new Date().toISOString()};
+    const e = {id:uid(), cardId:d.cardId, api:d.api || 'en', name:d.name, setId:d.setId, setName:d.setName, localId:d.localId, official:d.official, image:d.image || '', rarity:d.rarity || '', game:d.game || 'pokemon', coll:'binder', qty:d.qty, cond:d.cond || 'Near Mint', variant:d.variant || 'normal', lang:'Engelsk', buy:d.unit, manual:0, note:'Købt af ' + pname(row.seller) + ' (' + d.no + ')', added:new Date().toISOString()};
     S.data.entries.push(e); save();
     try { const c = await getCard(e.cardId, e.api); if (c){ applyPrice(e, c); save(); } } catch(x){}
     toast('Købet er bekræftet, og kortet ligger i din Binder.');
@@ -1443,6 +1459,7 @@ document.addEventListener('click', async ev => {
     case 'toSearch': S.tab = 'sog'; S.view = null; render(); return;
     case 'add': addCard(); return;
     case 'quickAdd': quickAdd(); return;
+    case 'pickGame': gamePicker(() => { chrome(true); S.view = null; S.tab = 'home'; render(); loadHome(); }); return;
     case 'plusOne': { const e = entry(S.view.id); if (e){ e.qty = (+e.qty || 1) + 1; save(); render(); toast('Du har nu ' + e.qty + ' stk. af ' + e.name + '.'); } return; }
     case 'move': entry(S.view.id).coll = v; save(); break;
     case 'del': if (!S.delArm){ S.delArm = true; break; } S.data.entries = S.data.entries.filter(e => e.id !== S.view.id); save(); toast('Kortet er slettet.'); go(null); return;
@@ -1483,7 +1500,7 @@ document.addEventListener('click', async ev => {
       S.delAcc = false; toast('Din konto er slettet.'); stopCam(); user = null; await sb.auth.signOut(); authScreen('login', 'Din konto og samling er slettet.', true); return; }
     case 'clearNotes': S.notes = []; persistLocal(); break;
     case 'export': exportData(); return;
-    case 'logout': stopCam(); user = null; S.data = {entries:[], sold:[]}; S.profile = null; await sb.auth.signOut(); return;
+    case 'logout': clearLogin(); stopCam(); user = null; S.data = {entries:[], sold:[]}; S.profile = null; await sb.auth.signOut(); return;
     case 'noop': return;
     case 'openSheet': S.sheet = v; if (v === 'search') loadRarities(S.lang); break;
     case 'closeSheet': S.sheet = null; render(); if (S.tab === 'sog' && !S.view) { if (S.search.q || S.sf.rarity) doSearch(S.search.q); } return;
@@ -1553,7 +1570,37 @@ function lockScreen(msg){
 }
 
 /* ---------- login ---------- */
+// "Husk mig": man forbliver logget ind i 7 dage efter sidste brug. Uden "Husk mig" gælder login kun, indtil appen lukkes.
+const REM_KEY = 'kortscanner.remember', REM_PREF = 'kortscanner.rememberPref', SESS_KEY = 'kortscanner.sess', WEEK = 7 * 864e5;
+const lsGet = k => { try { return localStorage.getItem(k); } catch(e){ return null; } };
+const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch(e){} };
+const remembered = () => +lsGet(REM_KEY) > Date.now();
+const thisVisit = () => { try { return sessionStorage.getItem(SESS_KEY) === '1'; } catch(e){ return false; } };
+function markLogin(remember){
+  try { sessionStorage.setItem(SESS_KEY, '1'); } catch(e){}
+  lsSet(REM_PREF, remember ? '1' : '0');
+  lsSet(REM_KEY, remember ? String(Date.now() + WEEK) : null);
+}
+let lastTouch = 0;
+function touchRemember(){ if (Date.now() - lastTouch < 6e5) return; lastTouch = Date.now(); if (lsGet(REM_KEY)) lsSet(REM_KEY, String(Date.now() + WEEK)); }
+function clearLogin(){ lsSet(REM_KEY, null); try { sessionStorage.removeItem(SESS_KEY); } catch(e){} }
+document.addEventListener('click', () => { if (user) touchRemember(); }, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && user) touchRemember(); });
+
+// vælg korttype efter login
+function gamePicker(then){
+  chrome(false);
+  const cur = curGame().id;
+  $('#app').innerHTML = `<div class="col" style="padding-top:16px">
+  <h1>Hvad samler du på?</h1><p class="mut" style="margin:0">Vælg den korttype, du vil arbejde med. Du kan altid skifte under din profil.</p>
+  <div class="gamegrid">${GAMES.map(g => `<button class="gametile${g.ready ? '' : ' soon'}${g.id === cur ? ' on' : ''}" data-game="${g.id}" ${g.ready ? '' : 'disabled aria-disabled="true"'} style="--gc:${g.color};--gi:${g.ink}">
+    <span class="gdot" aria-hidden="true">${esc(g.name.slice(0, 1))}</span><span class="gname">${esc(g.name)}</span><span class="tiny ${g.ready ? '' : 'mut'}">${g.ready ? esc(g.note || '') : 'Kommer snart'}</span></button>`).join('')}</div></div>`;
+  document.querySelectorAll('[data-game]').forEach(b => b.onclick = () => { const g = gameById(b.dataset.game); if (!g.ready) return; lsSet(GAME_KEY, g.id); then(); });
+}
+
 let started = false;
+// kommer man fra et link i en mail (bekræft konto / ny adgangskode), skal man ikke logge ind igen med det samme
+const fromEmailLink = /access_token|type=(recovery|signup|magiclink)|[?&]code=/.test(location.hash + location.search);
 async function start(){
   if (started) return; started = true;
   if (!window.supabase){ authScreen('login', 'Kunne ikke forbinde til login. Tjek din internetforbindelse og genindlæs siden.'); return; }
@@ -1563,7 +1610,11 @@ async function start(){
     if (ev === 'SIGNED_OUT'){ user = null; authScreen('login'); }
   });
   const {data} = await sb.auth.getSession();
-  if (data && data.session) enterApp(data.session.user); else authScreen('login');
+  if (data && data.session){
+    // har man valgt "Husk mig" (inden for 7 dage), eller er man logget ind i dette besøg, går man direkte ind
+    if (remembered() || thisVisit() || fromEmailLink){ if (fromEmailLink){ try { sessionStorage.setItem(SESS_KEY, '1'); } catch(e){} } touchRemember(); enterApp(data.session.user); }
+    else { await sb.auth.signOut({scope:'local'}).catch(() => {}); authScreen('login'); }
+  } else authScreen('login');
 }
 let entered = false;
 async function enterApp(u){
@@ -1614,6 +1665,7 @@ function authScreen(mode, msg, ok){
   ${mode !== 'newpass' ? `<label class="f">E-mail<input class="i" id="aEmail" type="email" autocomplete="email" inputmode="email" required></label>` : ''}
   ${mode !== 'forgot' ? `<label class="f">${mode === 'newpass' ? 'Ny adgangskode' : 'Adgangskode'}<input class="i" id="aPass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" minlength="8" required></label>` : ''}
   ${mode === 'signup' || mode === 'newpass' ? '<span class="tiny mut">Mindst 8 tegn.</span>' : ''}
+  ${mode === 'login' ? `<label class="check"><input type="checkbox" id="aRemember" ${lsGet(REM_PREF) === '1' ? 'checked' : ''}><span><b>Husk mig</b><br><span class="tiny mut">Du forbliver logget ind i 7 dage efter sidste brug.</span></span></label>` : ''}
   ${msg ? `<div class="note ${ok ? '' : 'down'}" role="alert">${esc(msg)}</div>` : ''}
   <button class="btn full" type="submit" id="aBtn">${btn}</button>
   ${mode === 'login' ? `<button class="btn text" type="button" data-auth="forgot">Glemt adgangskode?</button><div class="row" style="justify-content:center;gap:4px"><span class="mut small">Ny bruger?</span><button class="btn text" type="button" data-auth="signup">Opret konto</button></div>` : ''}
@@ -1622,7 +1674,7 @@ function authScreen(mode, msg, ok){
   document.querySelectorAll('[data-auth]').forEach(b => b.onclick = () => authScreen(b.dataset.auth));
   $('#authForm').onsubmit = async ev => {
     ev.preventDefault();
-    const email = $('#aEmail') ? $('#aEmail').value.trim() : '', pass = $('#aPass') ? $('#aPass').value : '';
+    const email = $('#aEmail') ? $('#aEmail').value.trim() : '', pass = $('#aPass') ? $('#aPass').value : '', remember = !!($('#aRemember') && $('#aRemember').checked);
     if (mode !== 'newpass' && !/^\S+@\S+\.\S+$/.test(email)) return authScreen(mode, 'Skriv en gyldig e-mail.');
     if ((mode === 'signup' || mode === 'newpass') && pass.length < 8) return authScreen(mode, 'Adgangskoden skal være mindst 8 tegn.');
     $('#aBtn').disabled = true; $('#aBtn').textContent = 'Vent …';
@@ -1631,11 +1683,11 @@ function authScreen(mode, msg, ok){
       if (mode === 'login'){
         const {data, error} = await sb.auth.signInWithPassword({email, password:pass});
         if (error) return authScreen('login', /confirm/i.test(error.message) ? 'Du skal først bekræfte din e-mail. Tjek din indbakke (og spam).' : 'Forkert e-mail eller adgangskode.');
-        enterApp(data.user);
+        markLogin(remember); gamePicker(() => enterApp(data.user));
       } else if (mode === 'signup'){
         const {data, error} = await sb.auth.signUp({email, password:pass, options:{emailRedirectTo:backUrl}});
         if (error) return authScreen('signup', /registered|exists/i.test(error.message) ? 'Der findes allerede en konto med den e-mail. Log ind i stedet.' : /rate|limit/i.test(error.message) ? 'Der er sendt for mange mails lige nu. Prøv igen om lidt.' : 'Kontoen kunne ikke oprettes: ' + error.message);
-        if (data.session) enterApp(data.user);
+        if (data.session){ markLogin(false); gamePicker(() => enterApp(data.user)); }
         else authScreen('login', 'Næsten færdig! Vi har sendt en mail til ' + email + '. Tryk på linket i mailen, og log så ind her.', true);
       } else if (mode === 'forgot'){
         const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo:backUrl});
@@ -1644,7 +1696,7 @@ function authScreen(mode, msg, ok){
       } else if (mode === 'newpass'){
         const {data, error} = await sb.auth.updateUser({password:pass});
         if (error) return authScreen('newpass', 'Adgangskoden kunne ikke gemmes. Prøv igen.');
-        toast('Din nye adgangskode er gemt.'); enterApp(data.user);
+        toast('Din nye adgangskode er gemt.'); markLogin(false); enterApp(data.user);
       }
     } catch(e){ authScreen(mode, 'Ingen forbindelse. Tjek internettet og prøv igen.'); }
   };

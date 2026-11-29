@@ -86,3 +86,11 @@ section h2{font-size:19px}
 .cropbox{position:absolute;border:3px solid var(--acc);border-radius:8px;box-shadow:0 0 0 2000px rgba(0,0,0,.5);pointer-events:none}
 .plusbtn{width:48px;height:48px;border-radius:50%;border:0;background:var(--acc);color:#111;display:grid;place-items:center;flex:none;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)}
 .plusbtn:active{transform:scale(.94)}
+.check{display:flex;gap:10px;align-items:flex-start;cursor:pointer;padding:4px 0}
+.check input{width:22px;height:22px;accent-color:var(--acc);margin-top:2px;flex:none}
+.gamegrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.gametile{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px;border-radius:16px;border:2px solid var(--line);background:var(--card);color:var(--ink);text-align:left;cursor:pointer;min-height:118px}
+.gametile.on{border-color:var(--gc)}
+.gametile .gdot{width:38px;height:38px;border-radius:12px;background:var(--gc);color:var(--gi);display:grid;place-items:center;font-weight:800;font-size:18px}
+.gametile .gname{font-weight:700}
+.gametile.soon{opacity:.45;cursor:default}

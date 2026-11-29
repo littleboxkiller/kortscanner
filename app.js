@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '31';
+const APP_VERSION = '32';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 // alle samlinger: de faste + dem man selv har oprettet (gemt i meta-rækken)
@@ -404,7 +404,7 @@ async function refreshPrices(all){
   const list = S.data.entries.filter(e => all || !e.eurDate || Date.now() - e.eurDate > 864e5);
   let n = 0;
   for (const e of list){
-    try { delete S.cardCache[ck(e.cardId, e.api)]; const c = await getCard(e.cardId, e.api); if (c){ await ptcgFill(c, e.api); applyPrice(e, c); } n++; }
+    try { delete S.cardCache[ck(e.cardId, e.api)]; const c = await getCard(e.cardId, e.api); if (c){ await ptcgFill(c, e.api); applyPrice(e, c); if (c.image && c.image !== e.image) e.image = c.image; } n++; }
     catch(x){ break; }
     if (n % 5 === 0){ save(); render(); }
     await new Promise(r => setTimeout(r, 120));

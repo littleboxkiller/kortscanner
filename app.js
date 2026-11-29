@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '29';
+const APP_VERSION = '30';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 const CONDS = ['Mint','Near Mint','Let brugt','Brugt','Slidt','Gradet (PSA/BGS/CGC)'];
@@ -748,16 +748,55 @@ function vStat(){
 }
 
 /* --- salg --- */
+// afrunding af salgspris: hele 5 kr (under 20 kr: hele kroner)
+function sellRound(v){ v = +v || 0; if (S.sell && S.sell.round === false) return Math.round(v); return v >= 20 ? Math.round(v / 5) * 5 : Math.round(v); }
+// underskriftsfelt (tegnes med fingeren)
+function sigPad(key, label, who){
+  const has = S.sell && S.sell[key];
+  return `<div class="col" style="gap:4px"><div class="row between" style="align-items:baseline"><span class="small b">${esc(label)}</span>${has ? `<button class="btn text small" data-act="sigClear" data-v="${key}" style="min-height:32px;padding:0">Ryd</button>` : ''}</div>
+  <div class="sigwrap${has ? ' done' : ''}"><canvas class="sigpad" data-sig="${key}" aria-label="${esc(label)}"></canvas>${has ? '' : '<span class="sighint">Skriv under her</span>'}</div>
+  ${who ? `<span class="tiny mut">${esc(who)}</span>` : ''}</div>`;
+}
+function bindSigPads(){
+  document.querySelectorAll('canvas.sigpad').forEach(cv => {
+    if (cv.dataset.bound) return; cv.dataset.bound = '1';
+    const key = cv.dataset.sig, r = cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+    const g = cv.getContext('2d'); g.scale(dpr, dpr); g.lineWidth = 2.6; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#15171C';
+    const saved = S.sell && S.sell[key];
+    if (saved){ const im = new Image(); im.onload = () => g.drawImage(im, 0, 0, r.width, r.height); im.src = saved; }
+    let drawing = false, last = null, moved = 0;
+    const pos = ev => { const b = cv.getBoundingClientRect(); return [ev.clientX - b.left, ev.clientY - b.top]; };
+    cv.addEventListener('pointerdown', ev => { ev.preventDefault(); cv.setPointerCapture(ev.pointerId); drawing = true; last = pos(ev); const h = cv.parentElement.querySelector('.sighint'); if (h) h.remove(); });
+    cv.addEventListener('pointermove', ev => { if (!drawing) return; const p = pos(ev); g.beginPath(); g.moveTo(last[0], last[1]); g.lineTo(p[0], p[1]); g.stroke(); moved += Math.abs(p[0] - last[0]) + Math.abs(p[1] - last[1]); last = p; });
+    const end = () => {
+      if (!drawing) return; drawing = false;
+      if (moved < 25 || !S.sell) return; // et prik er ikke en underskrift
+      // gem en lille udgave af underskriften (gennemsigtig PNG)
+      const o = document.createElement('canvas'); o.width = 420; o.height = Math.round(420 * cv.height / cv.width); o.getContext('2d').drawImage(cv, 0, 0, o.width, o.height);
+      const first = !S.sell[key]; S.sell[key] = o.toDataURL('image/png'); S.sell[key + 'At'] = new Date().toISOString();
+      if (first) render(); // opdater knapper og tekst
+    };
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  });
+}
 function vSell(){
   const sl = S.sell, e = entry(sl.id); if (!e){ S.view = null; return vSamling(); }
   const unit = +sl.price || 0, total = unit * sl.qty;
   const appMode = sl.mode === 'app';
-  const ok = unit > 0 && sl.got && (!appMode || sl.buyer);
+  const needBuyerSig = !appMode; // køber uden app skal skrive under her; en app-køber bekræfter også i sin egen app
+  const ok = unit > 0 && sl.got && (!appMode || sl.buyer) && !!sl.sigSeller && (!needBuyerSig || !!sl.sigBuyer);
   const friends = acceptedFriends();
-  const hint = !unit ? 'Skriv en pris.' : appMode && !sl.buyer ? 'Vælg køberen.' : !sl.got ? 'Bekræft at du har fået pengene.' : '';
+  const hint = !unit ? 'Skriv en pris.' : appMode && !sl.buyer ? 'Vælg køberen.' : !sl.got ? 'Bekræft at du har fået pengene.' : !sl.sigSeller ? 'Sælger skal skrive under.' : needBuyerSig && !sl.sigBuyer ? 'Køber skal skrive under.' : '';
+  const market = Math.round(unitValue(e)), pctNow = market > 0 && unit > 0 ? Math.round(unit / market * 100) : 0;
   return `<div class="col">${back('Kortet')}<h1>Sælg kort</h1>
   <div class="li">${artEl(e.image, e.name)}<div class="grow"><div class="b">${esc(e.name)}</div><div class="tiny mut">${esc(e.setName)} · ${esc(e.localId)} · ${esc(e.cond)}</div></div></div>
-  <div class="row" style="align-items:flex-end"><label class="f grow">Pris pr. stk. (kr)<input class="i" type="number" min="0" inputmode="numeric" data-s="price" value="${esc(sl.price)}"></label>
+  <div class="box col" style="gap:8px"><div class="row between" style="align-items:baseline"><h3 style="margin:0">Prisberegner</h3>${market > 0 ? `<span class="small mut">Markedspris: <b>${krDK(market)}</b> pr. stk.</span>` : ''}</div>
+  ${market > 0 ? `<div class="pctgrid">${[70, 80, 90, 100, 110].map(p => `<button class="pill" data-act="spct" data-v="${p}" aria-pressed="${pctNow === p}"><b>${p} %</b><span class="tiny">${krDK(sellRound(market * p / 100))}</span></button>`).join('')}</div>
+  <div class="row" style="gap:8px;align-items:center"><label class="f grow" style="margin:0">Egen procent<input class="i" type="number" min="1" max="500" inputmode="numeric" data-s="pctc" value="${esc(sl.pctc || '')}" placeholder="f.eks. 85"></label><button class="btn ghost" data-act="spctc" style="align-self:flex-end">Brug</button></div>
+  <button class="li" data-act="sround" aria-pressed="${sl.round !== false}" style="border:0;padding:4px 0;min-height:36px"><span style="width:22px;height:22px;border-radius:6px;border:2px solid ${sl.round !== false ? 'var(--acc)' : 'var(--mut)'};background:${sl.round !== false ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none;font-size:13px" aria-hidden="true">${sl.round !== false ? '✓' : ''}</span><span class="small">Rund af til hele 5 kr</span></button>` : '<p class="small mut" style="margin:0">Der er ingen markedspris på kortet, så skriv prisen selv.</p>'}
+  </div>
+  <div class="row" style="align-items:flex-end"><label class="f grow">Pris pr. stk. (kr)${pctNow ? ` <span class="tiny mut">= ${pctNow} % af markedsprisen</span>` : ''}<input class="i" type="number" min="0" inputmode="numeric" data-s="price" value="${esc(sl.price)}"></label>
   <div class="col" style="gap:6px"><span class="small b mut">Antal</span><div class="row" style="gap:4px"><button class="btn ghost" style="width:48px;padding:0" data-act="sq" data-v="-1" aria-label="Færre">−</button><b style="width:28px;text-align:center">${sl.qty}</b><button class="btn ghost" style="width:48px;padding:0" data-act="sq" data-v="1" aria-label="Flere">+</button></div></div></div>
   <div class="col" style="gap:8px"><span class="small b mut">Køber</span>
   <div class="pills"><button class="pill" data-act="smode" data-v="app" aria-pressed="${appMode}">Bruger af Kortscanner</button><button class="pill" data-act="smode" data-v="other" aria-pressed="${!appMode}">Køber uden appen</button></div>
@@ -770,6 +809,10 @@ function vSell(){
   <div class="pills">${['Kontant','MobilePay'].map(m => `<button class="pill" data-act="pay" data-v="${m}" aria-pressed="${sl.method === m}">${m}</button>`).join('')}</div>
   <button class="li" data-act="got" aria-pressed="${sl.got}" style="border:1px solid var(--line)"><span style="width:24px;height:24px;border-radius:6px;border:2px solid ${sl.got ? 'var(--acc)' : 'var(--mut)'};background:${sl.got ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none" aria-hidden="true">${sl.got ? '✓' : ''}</span><b>Jeg har modtaget ${krDK(total)} ${sl.method === 'Kontant' ? 'kontant' : 'via MobilePay'}</b></button>
   <div class="row between"><span class="mut">I alt</span><span class="big" style="font-size:28px">${krDK(total)}</span></div>
+  <div class="box col" style="gap:10px"><h3 style="margin:0">Underskrifter</h3>
+  <p class="small mut" style="margin:0">Skriv under med fingeren i felterne. Underskrifterne kommer på kvitteringen sammen med tidspunktet og en kontrolkode.</p>
+  ${sigPad('sigSeller', 'Sælgers underskrift', (S.profile && (S.profile.display_name || S.profile.username)) || '')}
+  ${sigPad('sigBuyer', needBuyerSig ? 'Køberens underskrift' : 'Køberens underskrift (valgfri – køberen bekræfter også i sin app)', appMode ? (sl.buyer ? pname(sl.buyer) : '') : sl.buyerName)}</div>
   <button class="btn full" data-act="doSell" ${ok ? '' : 'disabled'}>Registrér salg og lav kvittering</button>
   ${hint ? `<p class="small mut" style="text-align:center;margin:0">${esc(hint)}</p>` : ''}</div>`;
 }
@@ -778,7 +821,7 @@ function hitsHtml(){
   return h.length ? h.map(p => `<button class="li" data-act="pickBuyer" data-v="${esc(p.id)}">${avatar(p, 32)}<span class="b">${esc(p.display_name || p.username)}</span><span class="tiny mut">@${esc(p.username)}</span></button>`).join('') : (S.sell && S.sell.q.length >= 2 ? '<span class="small mut">Ingen bruger med det navn.</span>' : '');
 }
 function receiptText(r){
-  return ['Kvittering ' + r.no, 'Dato: ' + r.date, 'Sælger: ' + (r.sellerName || '-'), 'Køber: ' + (r.buyerName || '-'), '', r.qty + ' × ' + r.name, '   ' + [r.setName, r.localId, r.cond].filter(Boolean).join(' · '), '   ' + r.qty + ' × ' + krDK(r.unit), '', 'I alt: ' + krDK(r.total), 'Betalt med: ' + r.method, 'Privat salg, ingen moms.', 'Kontrolkode: ' + r.code].join('\n');
+  return ['Kvittering ' + r.no, 'Dato: ' + r.date, 'Sælger: ' + (r.sellerName || '-'), 'Køber: ' + (r.buyerName || '-'), '', r.qty + ' × ' + r.name, '   ' + [r.setName, r.localId, r.cond].filter(Boolean).join(' · '), '   ' + r.qty + ' × ' + krDK(r.unit), '', 'I alt: ' + krDK(r.total), 'Betalt med: ' + r.method, 'Privat salg, ingen moms.', 'Kontrolkode: ' + r.code].concat(r.sign ? ['Underskrevet af sælger' + (r.sign.buyer ? ' og køber' : '') + (r.signHash ? ' · underskrift-kode ' + r.signHash : '')] : []).join('\n');
 }
 function paper(r, extra){
   return `<div class="box col" style="background:#fff;color:#15171C;gap:8px"><div class="row between"><b style="font:700 20px 'Space Grotesk',sans-serif">Kvittering</b><span style="color:#5C626C">${esc(r.no)}</span></div>
@@ -786,7 +829,8 @@ function paper(r, extra){
   <div class="row between" style="border-top:1px dashed #C9C4B8;border-bottom:1px dashed #C9C4B8;padding:10px 0;align-items:flex-start;gap:10px">${r.image ? `<img src="${img(r.image,'low')}" alt="" style="width:48px;border-radius:4px">` : ''}<div class="grow"><b>${esc(r.qty)} × ${esc(r.name)}</b><br><span style="color:#5C626C;font-size:14px">${esc([r.setName, r.localId, r.cond].filter(Boolean).join(' · '))}</span><br><span style="color:#5C626C;font-size:14px">${esc(r.qty)} × ${krDK(r.unit)}</span></div><b class="nw">${krDK(r.total)}</b></div>
   <div class="row between b"><span>I alt</span><span>${krDK(r.total)}</span></div>
   <span style="color:#5C626C;font-size:14px">Betalt med ${esc(r.method)}. Privat salg, ingen moms.</span>
-  <div style="background:#F1EEE6;border-radius:10px;padding:8px 12px"><span style="color:#5C626C;font-size:12px">Kontrolkode</span><div style="font:700 17px 'Space Grotesk',monospace;letter-spacing:1px">${esc(r.code)}</div></div>
+  ${r.sign ? `<div class="sigrow">${[['seller', 'Sælgers underskrift'], ['buyer', 'Køberens underskrift']].map(([k, l]) => `<div class="sigbox"><span style="color:#5C626C;font-size:12px">${l}</span>${r.sign[k] ? `<img src="${esc(r.sign[k])}" alt="${l}" style="width:100%;height:56px;object-fit:contain">` + `<span style="color:#5C626C;font-size:11px">${esc(new Date(r.sign[k + 'At']).toLocaleString(loc(), {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'}))}</span>` : '<span style="color:#5C626C;font-size:12px;padding:18px 0">Bekræftes i køberens app</span>'}</div>`).join('')}</div>` : ''}
+  <div style="background:#F1EEE6;border-radius:10px;padding:8px 12px"><span style="color:#5C626C;font-size:12px">Kontrolkode</span><div style="font:700 17px 'Space Grotesk',monospace;letter-spacing:1px">${esc(r.code)}</div>${r.signHash ? `<span style="color:#5C626C;font-size:12px">Underskrift-kode: ${esc(r.signHash)}</span>` : ''}</div>
   ${extra || ''}</div>`;
 }
 function statusOf(row){
@@ -1102,6 +1146,7 @@ function render(){
   }
   if (!v && S.tab === 'scan' && S.scan.phase === 'crop') bindCrop();
   if (v && v.type === 'myqr') drawMyQr();
+  if (v && v.type === 'sell') bindSigPads();
   updateBadges();
 }
 function go(view){ S.view = view; S.delArm = false; render(); window.scrollTo(0, 0); }
@@ -1583,6 +1628,10 @@ async function doSell(){
   const d = new Date(), code = Math.random().toString(36).slice(2, 6).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
   const base = {no:'KS-' + d.toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(), code, date:d.toLocaleDateString(loc()),
     name:e.name, cardId:e.cardId, api:e.api || 'en', setId:e.setId, setName:e.setName, localId:e.localId, official:e.official, rarity:e.rarity, variant:e.variant, image:e.image, cond:e.cond, qty:sl.qty, unit, total:unit * sl.qty, method:sl.method};
+  if (!sl.sigSeller || (sl.mode !== 'app' && !sl.sigBuyer)) return;
+  // underskrifter + kontrolkode (et fingeraftryk af kvitteringen og underskrifterne – ændres noget, passer koden ikke)
+  base.sign = {seller:sl.sigSeller, sellerAt:sl.sigSellerAt, buyer:sl.sigBuyer || null, buyerAt:sl.sigBuyer ? sl.sigBuyerAt : null};
+  try { base.signHash = (await sha(JSON.stringify([base.no, base.code, base.name, base.qty, base.unit, base.total, base.method, base.sign.seller, base.sign.buyer, base.sign.sellerAt, base.sign.buyerAt]))).slice(0, 16).toUpperCase().replace(/(.{4})(?=.)/g, '$1-'); } catch(x){}
   if (sl.mode === 'app'){
     if (!sl.buyer) return;
     const row = {id:uid(), seller:user.id, buyer:sl.buyer, data:base, status:'pending'};
@@ -1672,6 +1721,10 @@ document.addEventListener('click', async ev => {
     case 'clearBuyer': S.sell.buyer = ''; break;
     case 'pay': S.sell.method = v; S.sell.got = false; break;
     case 'got': S.sell.got = !S.sell.got; break;
+    case 'spct': { const e = entry(S.sell.id); const m = Math.round(unitValue(e)); if (m > 0){ S.sell.price = String(sellRound(m * (+v) / 100)); S.sell.got = false; } break; }
+    case 'spctc': { const p = parseFloat(S.sell.pctc); const e = entry(S.sell.id); const m = Math.round(unitValue(e)); if (m > 0 && p > 0){ S.sell.price = String(sellRound(m * p / 100)); S.sell.got = false; } else toast('Skriv en procent, f.eks. 85.'); break; }
+    case 'sround': S.sell.round = S.sell.round === false; break;
+    case 'sigClear': if (S.sell){ S.sell[v] = null; S.sell[v + 'At'] = null; } break;
     case 'doSell': doSell(); return;
     case 'openR': go({type:'receipt', kind:'app', id:v}); return;
     case 'openLocalR': go({type:'receipt', kind:'local', id:v}); return;

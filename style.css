@@ -107,3 +107,11 @@ html[lang=ja] .tabs button{font-size:11px;white-space:nowrap;letter-spacing:-.2p
 .langbtn .cur{font-size:14px;font-weight:700;color:var(--mut)}
 .langmenu .mh{font-size:12px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.5px;padding:8px 12px 2px}
 .langmenu .sym{width:22px;text-align:center;font-weight:800;font-size:18px}
+.pctgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.pctgrid .pill{flex-direction:column;gap:0;padding:6px 2px;min-height:54px;display:flex;align-items:center;justify-content:center}
+.sigwrap{position:relative;border:2px dashed var(--line);border-radius:12px;background:#fff;height:120px;touch-action:none}
+.sigwrap.done{border-style:solid;border-color:var(--acc)}
+.sigpad{width:100%;height:100%;display:block;touch-action:none;border-radius:10px}
+.sighint{position:absolute;inset:0;display:grid;place-items:center;color:#9AA0AA;pointer-events:none;font-size:14px}
+.sigrow{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sigbox{display:flex;flex-direction:column;gap:2px;border-bottom:1px solid #C9C4B8;padding-bottom:4px}

@@ -4,9 +4,12 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '30';
+const APP_VERSION = '31';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
+// alle samlinger: de faste + dem man selv har oprettet (gemt i meta-rækken)
+const collMap = () => { const o = {binder:'Binder', sale:'Til salg'}; ((S.data.meta && S.data.meta.colls) || []).forEach(c => o[c.id] = c.name); o.wish = 'Ønskeliste'; return o; };
+const collName = k => collMap()[k] || 'Binder';
 const CONDS = ['Mint','Near Mint','Let brugt','Brugt','Slidt','Gradet (PSA/BGS/CGC)'];
 const LANGS = ['Engelsk','Japansk','Tysk','Dansk','Andet'];
 const VARIANTS = {normal:'Normal', holo:'Holo', reverse:'Reverse holo', firstEdition:'1. udgave', wPromo:'Promo'};
@@ -49,6 +52,7 @@ const S = {
   delArm:false, refreshing:false, sell:null,
   profile:null, profiles:{}, friends:[], receipts:[], notes:[],
   fq:'', fhits:[], friendView:null, rcFilter:'all', syncErr:false,
+  bmode:(() => { try { return localStorage.getItem('kortscanner.bmode') || 'grid'; } catch(e){ return 'grid'; } })(), bpage:{}, setsAll:false, setq:'', collEdit:null, fcolls:{}, rank:'value', multi:null, multiGrid:9, grade:null, trade:null, newBooster:null, scanModes:[],
   sf:{serie:'all', rarity:'', price:'all', sort:'rel', grade:'raw'}, hf:{serie:'all', price:'all', hot:true, pop:true, sets:true, mine:true, grade:'raw'}, sheet:null, rarities:{}, sp:{}, tcg:{},
 };
 const $ = s => document.querySelector(s);
@@ -101,7 +105,7 @@ function tr(text){
   const put = v => v.replace(/\{(\d+)\}/g, (_, i) => nums[+i] ?? '');
   if (nums.length && d[key] != null) return m[1] + put(d[key]) + m[3];
   // tekster med et navn i, f.eks. "Hej kristian" → nøglen "Hej {s}"
-  for (const [re, v, order] of wild(d)){ const w = key.match(re); if (w){ const map = {}; order.forEach((t, i) => map[t] = w[i + 1]); return m[1] + put(v.replace(/\{(s|\d+)\}/g, (_, t) => map[t] ?? '')) + m[3]; } }
+  for (const [re, v, order] of wild(d)){ const w = key.match(re); if (w){ const map = {}, ss = []; order.forEach((t, i) => t === 's' ? ss.push(w[i + 1]) : map[t] = w[i + 1]); let si = 0; return m[1] + put(v.replace(/\{(s|\d+)\}/g, (_, t) => t === 's' ? (ss[si++] ?? '') : (map[t] ?? ''))) + m[3]; } }
   // flere sætninger i én tekst: oversæt hver sætning for sig
   const parts = core.split(/(?<=[.!?])\s+(?=[A-ZÆØÅ"])/);
   if (parts.length > 1){ const out = parts.map(p => tr(p)); if (out.some((o, i) => o !== parts[i])){ return m[1] + out.join(UI === 'ja' ? '' : ' ') + m[3]; } }
@@ -180,8 +184,8 @@ const synced = {entries:{}, sales:{}};
 let prevSynced = {entries:[], sales:[]};
 const cacheKey = () => STORE_KEY + (user ? ':' + user.id : '');
 function load(){
-  S.data = {entries:[], sold:[]}; prevSynced = {entries:[], sales:[]}; S.notes = [];
-  try { const raw = localStorage.getItem(cacheKey()); if (raw){ const d = JSON.parse(raw); S.data = {entries: d.entries || [], sold: d.sold || []}; prevSynced = d.synced || prevSynced; S.notes = d.notes || []; } } catch(e){}
+  S.data = {entries:[], sold:[], meta:null}; prevSynced = {entries:[], sales:[]}; S.notes = [];
+  try { const raw = localStorage.getItem(cacheKey()); if (raw){ const d = JSON.parse(raw); S.data = {entries: (d.entries || []).filter(x => x && !x.meta), sold: d.sold || [], meta: d.meta || (d.entries || []).find(x => x && x.meta) || null}; prevSynced = d.synced || prevSynced; S.notes = d.notes || []; } } catch(e){}
   S.data.entries.forEach(e => { if (!e.api) e.api = 'en'; });
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch(e){}
 }
@@ -190,7 +194,8 @@ function persistLocal(){
   try { localStorage.setItem(cacheKey(), JSON.stringify({...S.data, notes:S.notes.slice(-50), synced:{entries:Object.keys(synced.entries), sales:Object.keys(synced.sales)}})); }
   catch(e){ toast('Kunne ikke gemme på telefonen.'); }
 }
-function save(){ persistLocal(); if (sb && user){ clearTimeout(syncT); syncT = setTimeout(syncUp, 700); } }
+let badgeCheckT = null;
+function save(){ persistLocal(); if (sb && user){ clearTimeout(syncT); syncT = setTimeout(syncUp, 700); } clearTimeout(badgeCheckT); badgeCheckT = setTimeout(checkBadges, 900); }
 async function syncTable(table, list, key){
   const now = {}; list.forEach(x => now[x.id] = JSON.stringify(x));
   const up = list.filter(x => synced[key][x.id] !== now[x.id]).map(x => ({id:x.id, user_id:user.id, data:x}));
@@ -202,7 +207,7 @@ async function syncUp(){
   if (!sb || !user) return;
   if (syncing){ syncAgain = true; return; }
   syncing = true;
-  try { await syncTable('entries', S.data.entries, 'entries'); await syncTable('sales', S.data.sold, 'sales'); S.syncErr = false; persistLocal(); }
+  try { await syncTable('entries', S.data.entries.concat(S.data.meta ? [S.data.meta] : []), 'entries'); await syncTable('sales', S.data.sold, 'sales'); S.syncErr = false; persistLocal(); }
   catch(e){ S.syncErr = true; }
   syncing = false;
   if (syncAgain){ syncAgain = false; syncUp(); }
@@ -210,8 +215,9 @@ async function syncUp(){
 async function syncDown(){
   const [a, b] = await Promise.all([sb.from('entries').select('id,data'), sb.from('sales').select('id,data')]);
   if (a.error || b.error) throw (a.error || b.error);
-  const cloudE = a.data.map(r => r.data), cloudS = b.data.map(r => r.data);
-  synced.entries = {}; cloudE.forEach(x => synced.entries[x.id] = JSON.stringify(x));
+  const allE = a.data.map(r => r.data), cloudS = b.data.map(r => r.data);
+  synced.entries = {}; allE.forEach(x => synced.entries[x.id] = JSON.stringify(x));
+  const cloudMeta = allE.find(x => x && x.meta) || null, cloudE = allE.filter(x => x && !x.meta);
   synced.sales = {}; cloudS.forEach(x => synced.sales[x.id] = JSON.stringify(x));
   // kort på telefonen, som aldrig har været i skyen, lægges op (første login / offline). Kort, der er slettet på en anden enhed, kommer ikke tilbage.
   const wasE = new Set(prevSynced.entries || []), wasS = new Set(prevSynced.sales || []);
@@ -219,7 +225,7 @@ async function syncDown(){
   let legacy = {entries:[], sold:[]}; try { const raw = localStorage.getItem(STORE_KEY); if (raw) legacy = JSON.parse(raw); } catch(e){}
   const extraE = S.data.entries.concat(legacy.entries || []).filter(x => x && x.id && !ids.has(x.id) && !wasE.has(x.id) && (ids.add(x.id), true));
   const extraS = S.data.sold.concat(legacy.sold || []).filter(x => x && x.id && !sids.has(x.id) && !wasS.has(x.id) && (sids.add(x.id), true));
-  S.data = {entries: cloudE.concat(extraE), sold: cloudS.concat(extraS)};
+  S.data = {entries: cloudE.concat(extraE.filter(x => !x.meta)), sold: cloudS.concat(extraS), meta: cloudMeta || S.data.meta || null};
   S.data.entries.forEach(e => { if (!e.api) e.api = 'en'; });
   try { localStorage.removeItem(STORE_KEY); } catch(e){}
   save();
@@ -430,7 +436,9 @@ async function loadSocial(){
     if (!r.error) S.receipts = r.data || [];
     const ids = []; S.friends.forEach(x => ids.push(x.requester, x.addressee)); S.receipts.forEach(x => ids.push(x.seller, x.buyer));
     await loadProfiles(ids);
+    applyTrades();
   } catch(e){}
+  calNotes(); checkBadges(); if (S.tab === 'venner' || (S.view && S.view.type === 'trade')) loadFriendColls();
   updateBadges(); render();
 }
 const otherOf = f => f.requester === user.id ? f.addressee : f.requester;
@@ -533,27 +541,526 @@ function filterSheet(){
   <button class="btn full" data-act="closeSheet">Vis resultater</button></div>`;
 }
 
+/* ==========================================================================
+   Ekstra: egne samlinger, badges, venners samlinger (ønskeliste-match og ranglister),
+   boosterpakker, sæt-kalender, scan af flere kort, grading-rådgiver og byttehandel.
+   ========================================================================== */
+// ekstra data gemmes som én skjult række sammen med kortene, så den følger med til alle telefoner
+function meta(){
+  if (!S.data.meta) S.data.meta = {id:'meta-' + uid(), meta:true};
+  const m = S.data.meta; ['colls','boosters','badges','trades','remind'].forEach(k => { if (!Array.isArray(m[k])) m[k] = []; });
+  return m;
+}
+const cardData = (e, extra) => ({name:e.name, cardId:e.cardId, api:e.api || 'en', setId:e.setId, setName:e.setName, localId:e.localId, official:e.official, rarity:e.rarity || '', variant:e.variant || 'normal', image:e.image || '', cond:e.cond || 'Near Mint', game:gameOf(e), ...(extra || {})});
+function newEntry(d, coll, note, buy){
+  return {id:uid(), cardId:d.cardId, api:d.api || 'en', name:d.name, setId:d.setId, setName:d.setName, localId:d.localId, official:d.official, image:d.image || '', rarity:d.rarity || '', game:d.game || 'pokemon', coll:coll || 'binder', qty:+d.qty || 1, cond:d.cond || 'Near Mint', variant:d.variant || 'normal', lang:(d.api || 'en') === 'ja' ? 'Japansk' : 'Engelsk', buy:+buy || 0, manual:0, note:note || '', added:new Date().toISOString()};
+}
+async function priceUp(list){ for (const e of list){ try { const c = await getCard(e.cardId, e.api); if (c){ applyPrice(e, c); } } catch(x){} } save(); render(); }
+// fjern ét eksemplar af et kort (bruges ved byttehandler)
+function takeOne(eid, d){
+  let e = entry(eid);
+  if (!e && d) e = S.data.entries.find(x => x.cardId === d.cardId && (x.api || 'en') === (d.api || 'en') && x.coll !== 'wish');
+  if (!e) return false;
+  if ((+e.qty || 1) > 1) e.qty = (+e.qty || 1) - 1; else S.data.entries = S.data.entries.filter(x => x.id !== e.id);
+  return true;
+}
+
+/* --- egne samlinger --- */
+function collSave(){
+  const ce = S.collEdit; if (!ce) return;
+  const name = String(ce.name || '').trim().slice(0, 30);
+  if (!name){ toast('Giv samlingen et navn.'); return; }
+  const m = meta();
+  if (ce.id){ const c = m.colls.find(x => x.id === ce.id); if (c) c.name = name; toast('Samlingen hedder nu ' + name + '.'); }
+  else {
+    if (Object.values(collMap()).some(n => n.toLowerCase() === name.toLowerCase())){ toast('Du har allerede en samling med det navn.'); return; }
+    const id = 'c_' + uid(); m.colls.push({id, name, at:new Date().toISOString()}); S.coll = id; toast('Samlingen ' + name + ' er oprettet.');
+  }
+  S.collEdit = null; save(); render();
+}
+function collDelete(){
+  const m = meta(), id = S.coll, c = m.colls.find(x => x.id === id); if (!c) return;
+  S.data.entries.forEach(e => { if (e.coll === id) e.coll = 'binder'; });
+  m.colls = m.colls.filter(x => x.id !== id); S.coll = 'all'; S.delArm = false; save(); toast('Samlingen ' + c.name + ' er slettet. Kortene ligger nu i Binderen.'); render();
+}
+
+/* --- badges (præstationer) --- */
+function setStats(){
+  const by = {};
+  S.data.entries.filter(e => e.coll !== 'wish').forEach(e => { const k = (e.api || 'en') + ':' + e.setId; (by[k] = by[k] || {official:+e.official || 0, ids:new Set()}).ids.add(e.localId); });
+  const v = Object.values(by).filter(s => s.official > 0);
+  return {count:Object.keys(by).length, best:v.reduce((a, s) => Math.max(a, s.ids.size / s.official), 0)};
+}
+function badgeCtx(){
+  const held = S.data.entries.filter(e => e.coll !== 'wish'), m = S.data.meta || {};
+  const conf = (S.receipts || []).filter(r => r.status === 'confirmed');
+  const trades = conf.filter(r => r.data && r.data.kind === 'trade').length;
+  const sales = S.data.sold.length + conf.filter(r => r.seller === (user && user.id) && !(r.data && r.data.kind === 'trade')).length;
+  const st = setStats();
+  return {cards:held.reduce((a, e) => a + (+e.qty || 1), 0), value:held.reduce((a, e) => a + value(e), 0), wish:S.data.entries.filter(e => e.coll === 'wish').length,
+    sets:st.count, best:st.best, graded:held.some(e => e.grade && e.grade.co), jp:held.some(e => e.api === 'ja'), sales, trades,
+    friends:user ? acceptedFriends().length : 0, boosters:(m.boosters || []).length, lucky:(m.boosters || []).some(b => boosterValue(b) > (+b.price || 0) * 2 && +b.price > 0), colls:(m.colls || []).length};
+}
+const BADGES = [
+  {id:'first', icon:'🎴', name:'Første kort', desc:'Læg dit første kort i samlingen.', ok:c => c.cards >= 1},
+  {id:'c25', icon:'📦', name:'Samler', desc:'Hav 25 kort i samlingen.', ok:c => c.cards >= 25},
+  {id:'c100', icon:'🗃️', name:'Hundrede kort', desc:'Hav 100 kort i samlingen.', ok:c => c.cards >= 100},
+  {id:'c500', icon:'🏛️', name:'Mestersamler', desc:'Hav 500 kort i samlingen.', ok:c => c.cards >= 500},
+  {id:'v1k', icon:'💰', name:'Værdifuld samling', desc:'Samlingen er værd over 1.000 kr.', ok:c => c.value >= 1000},
+  {id:'v10k', icon:'💎', name:'Skattekammer', desc:'Samlingen er værd over 10.000 kr.', ok:c => c.value >= 10000},
+  {id:'sets5', icon:'🧭', name:'Sæt-jæger', desc:'Hav kort fra 5 forskellige sæt.', ok:c => c.sets >= 5},
+  {id:'half', icon:'🌗', name:'Halvvejs', desc:'Hav halvdelen af et sæt.', ok:c => c.best >= 0.5},
+  {id:'full', icon:'🏆', name:'Komplet sæt', desc:'Saml alle kort i et sæt.', ok:c => c.best >= 1},
+  {id:'graded', icon:'🥇', name:'Gradet', desc:'Hav et gradet kort (PSA, BGS, CGC).', ok:c => c.graded},
+  {id:'jp', icon:'🗾', name:'Japansk import', desc:'Hav et japansk kort.', ok:c => c.jp},
+  {id:'wish10', icon:'⭐', name:'Drømmer', desc:'Hav 10 kort på ønskelisten.', ok:c => c.wish >= 10},
+  {id:'sale1', icon:'🤝', name:'Første salg', desc:'Sælg et kort med kvittering.', ok:c => c.sales >= 1},
+  {id:'sale10', icon:'🏪', name:'Handelsmand', desc:'Sælg 10 kort med kvittering.', ok:c => c.sales >= 10},
+  {id:'trade1', icon:'🔄', name:'Første byt', desc:'Gennemfør en byttehandel.', ok:c => c.trades >= 1},
+  {id:'friend1', icon:'👋', name:'Første ven', desc:'Få din første ven i appen.', ok:c => c.friends >= 1},
+  {id:'friend5', icon:'🎉', name:'Populær', desc:'Hav 5 venner i appen.', ok:c => c.friends >= 5},
+  {id:'booster1', icon:'🎁', name:'Pakkeåbner', desc:'Registrér din første boosterpakke.', ok:c => c.boosters >= 1},
+  {id:'lucky', icon:'🍀', name:'Heldig pakke', desc:'Få en pakke, der er værd over det dobbelte af prisen.', ok:c => c.lucky},
+  {id:'coll1', icon:'🗂️', name:'Arkivar', desc:'Opret din egen samling.', ok:c => c.colls >= 1},
+];
+let badgeT = null;
+function checkBadges(){
+  if (!user) return;
+  const c = badgeCtx(), have = new Set(((S.data.meta && S.data.meta.badges) || []).map(b => b.id));
+  const fresh = BADGES.filter(b => !have.has(b.id) && b.ok(c));
+  if (!fresh.length) return;
+  const m = meta(), now = new Date().toISOString(); fresh.forEach(b => m.badges.push({id:b.id, at:now}));
+  S.notes.push({id:uid(), t:Date.now(), kind:'badge', text: fresh.length === 1 ? 'Nyt badge: ' + fresh[0].icon + ' ' + fresh[0].name : 'Du har fået ' + fresh.length + ' nye badges: ' + fresh.map(b => b.icon).join(' '), read:false});
+  persistLocal(); clearTimeout(syncT); syncT = setTimeout(syncUp, 700);
+  clearTimeout(badgeT); badgeT = setTimeout(() => toast(fresh.length === 1 ? 'Nyt badge: ' + fresh[0].icon + ' ' + fresh[0].name : 'Du har fået ' + fresh.length + ' nye badges.'), 600);
+  updateBadges();
+}
+function badgesBox(){
+  const got = new Map(((S.data.meta && S.data.meta.badges) || []).map(b => [b.id, b.at]));
+  return `<div class="box col"><div class="row between"><h3>Badges</h3><span class="small b">${got.size} af ${BADGES.length}</span></div>
+  <div class="badges">${BADGES.map(b => `<div class="badgei${got.has(b.id) ? ' on' : ''}" title="${esc(b.desc)}"><span class="bico" aria-hidden="true">${b.icon}</span><b class="tiny">${esc(b.name)}</b><span class="tiny mut">${got.has(b.id) ? esc(new Date(got.get(b.id)).toLocaleDateString(loc())) : esc(b.desc)}</span></div>`).join('')}</div></div>`;
+}
+
+/* --- venners samlinger: ønskeliste-match og ranglister --- */
+let fcBusy = false;
+async function loadFriendColls(force){
+  if (!sb || !user || fcBusy) return;
+  const ids = acceptedFriends().filter(id => force || !S.fcolls[id] || Date.now() - S.fcolls[id].t > 10 * 60e3);
+  if (!ids.length) return;
+  fcBusy = true;
+  await Promise.all(ids.map(async id => { try { const {data, error} = await sb.rpc('friend_collection', {friend:id}); if (!error) S.fcolls[id] = {t:Date.now(), entries:(data || []).filter(x => x && !x.meta)}; } catch(e){} }));
+  fcBusy = false;
+  wishNotes();
+  if (S.tab === 'venner' && !S.view) render();
+}
+const ckey = e => (e.api || 'en') + ':' + e.cardId;
+function wishMatches(){
+  const mine = S.data.entries.filter(e => e.coll === 'wish'), out = [];
+  if (!mine.length) return out;
+  const want = new Map(mine.map(e => [ckey(e), e]));
+  Object.keys(S.fcolls).forEach(fid => { if (!acceptedFriends().includes(fid)) return; (S.fcolls[fid].entries || []).forEach(fe => { if (fe.coll === 'wish') return; const w = want.get(ckey(fe)); if (w) out.push({wish:w, fid, fe, sale:fe.coll === 'sale'}); }); });
+  return out.sort((a, b) => (b.sale - a.sale) || (value(b.fe) - value(a.fe)));
+}
+function theyWant(){
+  const have = new Map(S.data.entries.filter(e => e.coll !== 'wish').map(e => [ckey(e), e])), out = [];
+  Object.keys(S.fcolls).forEach(fid => { if (!acceptedFriends().includes(fid)) return; (S.fcolls[fid].entries || []).forEach(fe => { if (fe.coll !== 'wish') return; const h = have.get(ckey(fe)); if (h) out.push({mine:h, fid}); }); });
+  return out;
+}
+// besked én gang, når en ven har et kort fra ønskelisten
+function wishNotes(){
+  const m = wishMatches(); if (!m.length) return;
+  const seen = new Set(S.notes.filter(n => n.kind === 'wish').map(n => n.key)); let n = 0;
+  m.forEach(x => { const key = x.fid + ':' + ckey(x.wish); if (seen.has(key)) return; seen.add(key); n++;
+    S.notes.push({id:uid(), t:Date.now(), kind:'wish', key, text:pname(x.fid) + ' har ' + x.wish.name + (x.sale ? ' til salg' : '') + ' – et kort fra din ønskeliste.', read:false}); });
+  if (n){ persistLocal(); updateBadges(); }
+}
+function rankRows(kind){
+  const metric = list => { const held = list.filter(e => e.coll !== 'wish'); if (kind === 'cards') return held.reduce((a, e) => a + (+e.qty || 1), 0); if (kind === 'sets') return new Set(held.map(e => (e.api || 'en') + ':' + e.setId)).size; return held.reduce((a, e) => a + value(e), 0); };
+  const rows = [{id:user.id, me:true, v:metric(S.data.entries)}];
+  acceptedFriends().forEach(id => { const f = S.fcolls[id]; if (f && f.entries.length) rows.push({id, v:metric(f.entries)}); });
+  return rows.sort((a, b) => b.v - a.v);
+}
+function socialBoxes(){
+  const fr = acceptedFriends(); if (!fr.length) return '';
+  const loading = fr.some(id => !S.fcolls[id]);
+  const wm = wishMatches(), tw = theyWant();
+  const rk = S.rank || 'value', rows = rankRows(rk), medal = i => ['🥇','🥈','🥉'][i] || (i + 1) + '.';
+  const fmt = v => rk === 'value' ? kr(v) : rk === 'cards' ? v + ' kort' : v + ' sæt';
+  return `<div class="box col"><h3>Ønskeliste-match</h3>
+  ${wm.length ? wm.slice(0, 12).map(x => `<button class="li" data-act="openFriend" data-v="${esc(x.fid)}" style="padding:6px 0;background:transparent">${artEl(x.fe.image, x.fe.name)}<div class="grow"><div class="b">${esc(x.wish.name)}</div><div class="tiny mut">${esc(pname(x.fid))} har det${x.sale ? ' <b class="up">til salg</b>' : ''} · ${esc(x.fe.setName || '')}</div></div><span class="mut">›</span></button>`).join('')
+  : `<p class="small mut" style="margin:0">${loading ? 'Kigger i dine venners samlinger …' : S.data.entries.some(e => e.coll === 'wish') ? 'Ingen af dine venner har kort fra din ønskeliste lige nu.' : 'Læg kort på din ønskeliste, så siger appen til, når en ven har dem.'}</p>`}
+  ${tw.length ? `<details><summary class="small b" style="cursor:pointer">Dine venner ønsker sig ${tw.length} af dine kort</summary>${tw.slice(0, 12).map(x => `<button class="li" data-act="openFriend" data-v="${esc(x.fid)}" style="padding:6px 0;background:transparent">${artEl(x.mine.image, x.mine.name)}<div class="grow"><div class="b">${esc(x.mine.name)}</div><div class="tiny mut">På ${esc(gen(pname(x.fid)))} ønskeliste</div></div></button>`).join('')}</details>` : ''}</div>
+  <div class="box col"><h3>Rangliste</h3>
+  <div class="pills">${[['value','Værdi'],['cards','Antal kort'],['sets','Antal sæt']].map(([k, l]) => `<button class="pill" data-act="rank" data-v="${k}" aria-pressed="${rk === k}">${l}</button>`).join('')}</div>
+  ${rows.map((r, i) => `<div class="li" style="padding:6px 0;background:transparent${r.me ? ';font-weight:700' : ''}"><span class="rankno">${medal(i)}</span>${avatar(r.me ? S.profile : S.profiles[r.id], 32)}<div class="grow">${esc(r.me ? 'Dig' : pname(r.id))}</div><b class="nw">${fmt(r.v)}</b></div>`).join('')}
+  ${loading ? '<span class="tiny mut">Henter vennernes samlinger …</span>' : rows.length < fr.length + 1 ? '<span class="tiny mut">Venner, der ikke deler deres samling, er ikke med.</span>' : ''}</div>`;
+}
+
+/* --- boosterpakker: var pakken det værd? --- */
+const boosterCards = b => S.data.entries.filter(e => e.booster === b.id);
+const boosterValue = b => boosterCards(b).reduce((a, e) => a + value(e), 0);
+function vBoosters(){
+  const list = ((S.data.meta && S.data.meta.boosters) || []).slice().reverse();
+  const spent = list.reduce((a, b) => a + (+b.price || 0), 0), worth = list.reduce((a, b) => a + boosterValue(b), 0);
+  const nb = S.newBooster;
+  let pick = '';
+  if (nb){
+    const sets = S.sets[nb.lang];
+    if (!sets) getSets(nb.lang).then(() => render()).catch(() => {});
+    const q = (nb.q || '').trim().toLowerCase();
+    const hits = (sets || []).slice().reverse().filter(x => !isPocket(x.id + '-1') && (!q || x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q))).slice(0, q ? 30 : 8);
+    pick = `<div class="box col"><h3>Ny boosterpakke</h3>
+    <label class="f">Hvad gav du for pakken? (${curSym()})<input class="i" id="bPrice" type="number" min="0" step="any" inputmode="decimal" value="${esc(nb.price || '')}" placeholder="F.eks. ${CUR === 'DKK' ? '45' : '6'}" data-nb="price"></label>
+    <div class="pills"><button class="pill" data-act="nbLang" data-v="en" aria-pressed="${nb.lang === 'en'}">Engelsk</button><button class="pill" data-act="nbLang" data-v="ja" aria-pressed="${nb.lang === 'ja'}">Japansk</button></div>
+    <input class="i" type="search" data-nb="q" value="${esc(nb.q || '')}" placeholder="Hvilket sæt? Søg efter navnet" aria-label="Søg efter sættet">
+    <div class="col" style="gap:6px" id="nbHits">${sets ? hits.map(x => `<button class="li" data-act="nbPick" data-v="${esc(x.id)}" data-n="${esc(x.name)}"><div class="grow"><b>${esc(x.name)}</b><div class="tiny mut">${esc(x.official || '?')} kort</div></div><span class="mut">›</span></button>`).join('') || '<span class="small mut">Intet sæt matcher.</span>' : spinner('Henter sæt …')}</div>
+    <button class="btn text" data-act="nbCancel">Fortryd</button></div>`;
+  }
+  return `<div class="col">${back('Samling')}<h1>Boosterpakker</h1><p class="small mut" style="margin:0">Registrér de pakker, du åbner, og de kort, du trækker. Så kan du se, om pakkerne var pengene værd.</p>
+  ${list.length ? `<div class="kpis"><div class="kpi"><span class="tiny mut">Pakker</span><b>${list.length}</b></div><div class="kpi"><span class="tiny mut">Givet</span><b>${kr(spent)}</b></div><div class="kpi"><span class="tiny mut">Værdi nu</span><b class="${worth - spent >= 0 ? 'up' : 'down'}">${kr(worth)}</b></div></div>` : ''}
+  ${nb ? pick : `<button class="btn full" data-act="nbStart">Åbn en ny pakke</button>`}
+  ${list.map(b => { const v = boosterValue(b), n = boosterCards(b).length, d = v - (+b.price || 0);
+    return `<button class="li" data-act="openBooster" data-v="${esc(b.id)}" style="flex-direction:column;align-items:stretch;gap:4px"><div class="row between"><b>${esc(b.setName)}${b.lang === 'ja' ? ' (JP)' : ''}</b><b class="nw ${d >= 0 ? 'up' : 'down'}">${sgn(d)}</b></div><div class="row between tiny mut"><span>${esc(new Date(b.at).toLocaleDateString(loc()))} · ${n} kort registreret</span><span><span>Givet</span> ${kr(+b.price || 0)} · <span>værd</span> ${kr(v)}</span></div></button>`; }).join('')}
+  ${!list.length && !nb ? '<div class="box"><p class="mut small" style="margin:0">Ingen pakker endnu.</p></div>' : ''}</div>`;
+}
+function vBooster(){
+  const b = ((S.data.meta && S.data.meta.boosters) || []).find(x => x.id === S.view.id); if (!b){ S.view = {type:'boosters'}; return vBoosters(); }
+  const s = S.setCache[ck(b.setId, b.lang)];
+  if (!s) getSet(b.setId, b.lang).then(() => render()).catch(() => toast('Kunne ikke hente sættet.'));
+  const mine = boosterCards(b), v = boosterValue(b), price = +b.price || 0, d = v - price;
+  const q = (S.view.q || '').trim().toLowerCase();
+  const cards = s ? (s.cards || []).filter(c => !q || c.name.toLowerCase().includes(q) || String(c.localId).toLowerCase() === q.replace(/^#/, '')) : [];
+  const verdict = !mine.length ? '' : price <= 0 ? '' : d >= 0 ? '<b class="up">Pakken var mere værd, end du gav.</b>' : '<b class="down">Pakken var mindre værd, end du gav.</b>';
+  return `<div class="col">${back('Boosterpakker')}<h1>${esc(b.setName)}</h1>
+  <div class="kpis"><div class="kpi"><span class="tiny mut">Givet</span><b>${kr(price)}</b></div><div class="kpi"><span class="tiny mut">Værdi</span><b>${kr(v)}</b></div><div class="kpi"><span class="tiny mut">Resultat</span><b class="${d >= 0 ? 'up' : 'down'}">${sgn(d)}</b></div></div>
+  ${verdict ? `<p class="small" style="margin:0">${verdict}</p>` : ''}
+  <div class="box col"><h3>Dine kort fra pakken (${mine.length})</h3>
+  ${mine.length ? mine.map(e => `<div class="li" style="padding:6px 0;background:transparent">${artEl(e.image, e.name)}<div class="grow"><div class="b">${esc(e.name)}</div><div class="tiny mut">${esc(e.localId)} · ${unitValue(e) ? kr(value(e)) : 'henter pris …'}</div></div><button class="btn text small" data-act="bRemove" data-v="${esc(e.id)}" aria-label="Fjern ${esc(e.name)}">Fjern</button></div>`).join('') : '<p class="small mut" style="margin:0">Tryk på de kort, du trak, herunder. De lægges i din Binder.</p>'}</div>
+  <h3>Tilføj kort fra ${esc(b.setName)}</h3>
+  <input class="i" type="search" data-bq="1" value="${esc(S.view.q || '')}" placeholder="Søg navn eller nummer" aria-label="Søg i sættet">
+  ${s ? `<div class="cards">${cards.map(c => `<button class="tile" data-act="bAdd" data-v="${esc(c.id)}">${artEl(c.image, c.name)}<span class="name">${esc(c.name)}</span><span class="tiny mut">${esc(c.localId)}</span></button>`).join('')}</div>` : spinner('Henter sættet …')}
+  <button class="btn danger full" data-act="bDel">${S.delArm ? 'Tryk igen – kortene bliver i samlingen' : 'Slet pakken'}</button></div>`;
+}
+async function boosterAdd(cardId){
+  const b = ((S.data.meta && S.data.meta.boosters) || []).find(x => x.id === S.view.id); if (!b) return;
+  const s = S.setCache[ck(b.setId, b.lang)], c0 = s && (s.cards || []).find(x => x.id === cardId); if (!c0) return;
+  const e = newEntry({cardId:c0.id, api:b.lang, name:c0.name, setId:s.id, setName:s.name, localId:c0.localId, official:s.cardCount && s.cardCount.official, image:c0.image, game:'pokemon'}, 'binder', 'Fra boosterpakke ' + new Date(b.at).toLocaleDateString(loc()));
+  e.booster = b.id; S.data.entries.push(e); save(); render(); toast(c0.name + ' er lagt i Binderen.');
+  try { const c = await getCard(c0.id, b.lang); if (c){ e.rarity = c.rarity || ''; applyPrice(e, c); if (!unitValue(e) && await ptcgFill(c, b.lang)) applyPrice(e, c); save(); render(); } } catch(x){}
+}
+
+/* --- kalender for nye sæt (opdateres med appen) --- */
+const CAL_UPDATED = '2026-11-29';
+const CALENDAR = [
+  {d:'2026-11-06', name:'Delta Reign', reg:'EN', star:'Mega Rayquaza ex', sure:true},
+  {d:'2026-11-27', name:'Aura Seeker', reg:'JP', star:'Mega Lucario Z ex', sure:true},
+  {d:'2027-01-27', name:'Valentine’s Box', reg:'EN', star:'20 små boosterpakker med 3 kort', sure:true, product:true},
+  {d:'2027-02-05', name:'Flowing Fists', reg:'EN', star:'Mega Lucario Z ex', sure:true},
+  {d:'2027-02-19', name:'MEGA x MEGA Parade', reg:'JP', star:'Mega Raichu X og Y (High Class Pack)', sure:false},
+  {d:'2027-03', name:'Engelsk udgave af MEGA x MEGA Parade', reg:'EN', star:'Mega Raichu X og Y', sure:false},
+  {d:'2027-05-21', name:'Magma Heartbeat, Lightning Impact og Aurora Ripples', reg:'JP', star:'Entei, Raikou og Suicune', sure:false},
+];
+function calDays(d){ const t = new Date(d.length === 7 ? d + '-01' : d); t.setHours(0, 0, 0, 0); const n = new Date(); n.setHours(0, 0, 0, 0); return Math.round((t - n) / 864e5); }
+function calDate(d){ try { return d.length === 7 ? new Date(d + '-01').toLocaleDateString(loc(), {month:'long', year:'numeric'}) : new Date(d).toLocaleDateString(loc(), {day:'numeric', month:'long', year:'numeric'}); } catch(e){ return d; } }
+function vCalendar(){
+  const rem = new Set((S.data.meta && S.data.meta.remind) || []);
+  const up = CALENDAR.filter(x => calDays(x.d) >= 0 || x.d.length === 7), past = CALENDAR.filter(x => calDays(x.d) < 0 && x.d.length !== 7).slice(-2).reverse();
+  const row = (x, isPast) => { const n = calDays(x.d), on = rem.has(x.name);
+    return `<div class="box col" style="gap:6px"><div class="row between" style="align-items:flex-start"><div class="col" style="gap:2px"><b>${esc(x.name)}</b><span class="tiny mut">${esc(x.star)}</span></div><span class="regtag">${x.reg === 'JP' ? '🇯🇵 Japan' : '🇬🇧 Engelsk'}</span></div>
+    <div class="row between small"><span>${esc(calDate(x.d))}${x.sure ? '' : ' <span class="tiny mut">(forventet)</span>'}</span><b class="nw">${isPast ? 'Er udkommet' : x.d.length === 7 ? '' : n === 0 ? 'I dag!' : n === 1 ? 'I morgen' : 'Om ' + n + ' dage'}</b></div>
+    ${isPast ? '' : `<button class="btn ${on ? 'ghost' : 'text'} small" data-act="remind" data-v="${esc(x.name)}" aria-pressed="${on}" style="align-self:flex-start;min-height:36px">${on ? '🔔 Du får besked' : 'Giv mig besked, når det udkommer'}</button>`}</div>`; };
+  return `<div class="col">${back('Samling')}<h1>Nye sæt</h1><p class="small mut" style="margin:0">Kommende Pokémon-sæt og produkter. Japanske sæt kommer typisk på engelsk et par måneder senere.</p>
+  ${up.map(x => row(x, false)).join('')}
+  ${past.length ? `<h3>Lige udkommet</h3>${past.map(x => row(x, true)).join('')}` : ''}
+  <span class="tiny mut">Datoerne er fra The Pokémon Company og PokéBeach. "Forventet" betyder, at datoen ikke er officiel endnu. Listen er opdateret ${esc(new Date(CAL_UPDATED).toLocaleDateString(loc()))}.</span></div>`;
+}
+// besked på udgivelsesdagen for de sæt, man har bedt om
+function calNotes(){
+  const m = S.data.meta; if (!m || !m.remind || !m.remind.length) return;
+  let ch = false;
+  CALENDAR.forEach(x => { if (m.remind.includes(x.name) && x.d.length !== 7 && calDays(x.d) <= 0){ m.remind = m.remind.filter(r => r !== x.name); S.notes.push({id:uid(), t:Date.now(), kind:'cal', text:x.name + ' er udkommet i dag (' + (x.reg === 'JP' ? 'Japan' : 'engelsk') + ').', read:false}); ch = true; } });
+  if (ch){ save(); updateBadges(); }
+}
+
+/* --- scan flere kort på ét billede --- */
+async function multiScan(canvas){
+  S.multi = {phase:'busy', msg:'AI kigger på billedet …', img:canvas.toDataURL('image/jpeg', 0.6), items:[]}; S.tab = 'scan'; S.view = {type:'multi'}; render();
+  const lang = S.lang;
+  let cards = null;
+  // 1) én AI-forespørgsel, der finder alle kort (kræver den nye server-funktion)
+  if ((S.scanModes || []).includes('multi')){
+    const r = await aiCall(canvas, {mode:'multi'}, 2000);
+    if (r.cards) cards = r.cards.filter(c => c && c.name).map(c => ({ai:c, crop:cropBox(canvas, c.box)}));
+    else if (r.err === 'month_limit'){ S.multi = {phase:'done', items:[], msg:'Månedens AI-scanninger er brugt op.'}; render(); return; }
+  }
+  // 2) ellers deles billedet op i et gitter, og hvert felt scannes for sig
+  if (!cards){
+    const [cols, rows] = S.multiGrid === 4 ? [2, 2] : S.multiGrid === 2 ? [2, 1] : [3, 3];
+    cards = [];
+    const cells = [];
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) cells.push(cropBox(canvas, [x / cols, y / rows, (x + 1) / cols, (y + 1) / rows]));
+    for (let i = 0; i < cells.length; i++){
+      S.multi.msg = 'Kort ' + (i + 1) + ' af ' + cells.length + ' …'; render();
+      const r = await aiScan(cells[i]);
+      if (r.err === 'month_limit' || r.err === 'quota'){ S.multi.msg = 'AI-scanningerne er brugt op for nu.'; break; }
+      if (r.card && (+r.card.confidence || 0) >= 0.25) cards.push({ai:r.card, crop:cells[i]});
+    }
+  }
+  const items = [];
+  for (let i = 0; i < cards.length; i++){
+    S.multi.msg = 'Finder kort ' + (i + 1) + ' af ' + cards.length + ': ' + cards[i].ai.name + ' …'; render();
+    try {
+      let cands = await aiCandidates(cards[i].ai, lang, cards[i].crop);
+      if (cands.length > 1 && !cands[0].sure && cards[i].crop) cands = await visualRank(cards[i].crop, cands);
+      if (cands.length) items.push({c:cands[0], alt:cands.slice(1, 6), on:true, ai:cards[i].ai});
+      else items.push({c:null, on:false, ai:cards[i].ai});
+    } catch(e){ items.push({c:null, on:false, ai:cards[i].ai}); }
+  }
+  S.multi = {phase:'done', img:S.multi.img, items, lang, msg: items.length ? '' : 'Appen fandt ingen kort på billedet. Prøv med bedre lys og kortene ved siden af hinanden.'};
+  if (S.view && S.view.type === 'multi') render();
+}
+function cropBox(src, box){
+  if (!box || box.length !== 4) return src;
+  let [x0, y0, x1, y1] = box.map(Number); if ([x0, y0, x1, y1].some(v => !(v >= 0 && v <= 1)) || x1 <= x0 || y1 <= y0) return src;
+  const pad = 0.01; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(1, x1 + pad); y1 = Math.min(1, y1 + pad);
+  const c = document.createElement('canvas'); c.width = Math.round(src.width * (x1 - x0)); c.height = Math.round(src.height * (y1 - y0));
+  c.getContext('2d').drawImage(src, src.width * x0, src.height * y0, c.width, c.height, 0, 0, c.width, c.height); return c;
+}
+// fælles kald til AI-funktionen med en særlig opgave (flere kort eller grading)
+async function aiCall(canvas, extra, size){
+  if (!sb || !user) return {err:'login'};
+  const k = Math.min(1, (size || 1600) / Math.max(canvas.width, canvas.height)), c = document.createElement('canvas');
+  c.width = Math.round(canvas.width * k); c.height = Math.round(canvas.height * k); c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  try {
+    const res = await Promise.race([sb.functions.invoke('scan', {body:{image:c.toDataURL('image/jpeg', 0.85), ...extra}}), new Promise(r => setTimeout(() => r({data:{error:'timeout'}}), 40000))]);
+    const d = res && res.data; if (!d) return {err:'net'};
+    if (d.used != null) S.scanUsage = {used:d.used, limit:d.limit};
+    if (d.error) return {err:String(d.error)};
+    return d;
+  } catch(e){ return {err:'net'}; }
+}
+function vMulti(){
+  const m = S.multi || {phase:'done', items:[]};
+  if (m.phase === 'busy') return `<div class="col">${back('Scan')}<h1>Scan flere kort</h1>${m.img ? `<img src="${m.img}" alt="" style="width:100%;border-radius:12px;max-height:280px;object-fit:contain;background:#000">` : ''}${spinner(m.msg || 'Arbejder …')}<span class="tiny mut">Det tager lidt tid, når der er mange kort.</span></div>`;
+  const on = m.items.filter(x => x.on && x.c);
+  return `<div class="col">${back('Scan')}<h1>Fundne kort</h1>
+  ${m.msg ? `<div class="note">${esc(m.msg)}</div>` : ''}
+  ${m.items.map((x, i) => x.c ? `<div class="li" style="align-items:center">${`<button class="mcheck" data-act="mToggle" data-v="${i}" aria-pressed="${x.on}" aria-label="Medtag ${esc(x.c.name)}">${x.on ? '✓' : ''}</button>`}${artEl(x.c.image, x.c.name)}<div class="grow"><div class="b">${esc(x.c.name)}</div><div class="tiny mut">${esc(x.c.setName || '')} · ${esc(x.c.localId || '')}</div>${x.alt && x.alt.length ? `<select class="i" data-mi="${i}" style="margin-top:4px;min-height:36px;font-size:13px" aria-label="Vælg et andet kort"><option value="">Forkert kort? Vælg et andet</option>${x.alt.map(a => `<option value="${esc(a.id)}">${esc(a.name)} · ${esc(a.setName || '')} ${esc(a.localId || '')}</option>`).join('')}</select>` : ''}</div><button class="btn text small" data-act="openCard" data-v="${esc(x.c.id)}" data-l="${esc(m.lang || 'en')}">Se</button></div>`
+    : `<div class="li"><div class="grow"><div class="b">${esc(x.ai.name || 'Ukendt kort')}</div><div class="tiny mut">Kunne ikke finde kortet i databasen – søg efter det manuelt.</div></div></div>`).join('')}
+  ${on.length ? `<label class="f">Læg kortene i<select class="i" id="mColl">${Object.entries(collMap()).map(([k, n]) => `<option value="${esc(k)}">${esc(n)}</option>`).join('')}</select></label><button class="btn full" data-act="mAdd">Læg ${on.length} kort i samlingen</button>` : ''}
+  <button class="btn ghost full" data-act="multiScan">Tag et nyt billede</button></div>`;
+}
+async function multiAdd(){
+  const m = S.multi; if (!m) return;
+  const coll = ($('#mColl') && $('#mColl').value) || 'binder', lang = m.lang || 'en', added = [];
+  for (const x of m.items.filter(y => y.on && y.c)){
+    const c = await getCard(x.c.id, lang).catch(() => null) || x.c;
+    const e = newEntry({cardId:c.id, api:lang, name:c.name, setId:c.set ? c.set.id : setOf(c.id), setName:c.set ? c.set.name : x.c.setName, localId:c.localId, official:c.set && c.set.cardCount && c.set.cardCount.official, image:c.image, rarity:c.rarity, game:curGame().id}, coll);
+    if (c.pricing || c._ptcg) applyPrice(e, c);
+    S.data.entries.push(e); added.push(e);
+  }
+  save(); S.multi = null; S.coll = 'all'; S.tab = 'samling'; S.view = null; render(); window.scrollTo(0, 0);
+  toast(added.length + ' kort er lagt i ' + collName(coll) + '.');
+}
+
+/* --- grading-rådgiver: kan det betale sig at sende kortet til gradering? --- */
+const GRADE_PARTS = [['centering','Centrering','Er rammen lige bred hele vejen rundt?'],['corners','Hjørner','Er hjørnerne skarpe uden hvide prikker?'],['edges','Kanter','Er kanterne fri for hvide mærker og hak?'],['surface','Overflade','Ingen ridser, buler eller fingeraftryk?']];
+const GRADE_LEVELS = [[10,'Perfekt'],[9,'Næsten perfekt'],[8,'Lidt slid'],[6,'Tydeligt slid'],[4,'Skadet']];
+function gradeEstimate(sc){ const v = GRADE_PARTS.map(p => +sc[p[0]] || 0); if (v.some(x => !x)) return 0; const mn = Math.min(...v), avg = v.reduce((a, b) => a + b, 0) / v.length; return Math.max(1, Math.min(10, Math.round(mn * 0.6 + avg * 0.4))); }
+// sandsynlighed for PSA 10 / 9 / 8 / lavere ud fra vurderingen
+function gradeOdds(est){ return est >= 10 ? [0.45, 0.4, 0.12, 0.03] : est === 9 ? [0.12, 0.5, 0.3, 0.08] : est === 8 ? [0.02, 0.2, 0.55, 0.23] : est === 7 ? [0, 0.05, 0.3, 0.65] : [0, 0, 0.05, 0.95]; }
+function openGrade(cardId, lang, eid){
+  S.grade = {cardId, lang:lang || 'en', eid:eid || null, sc:{}, fee:'', ship:'', ai:null, busy:false};
+  const c = cached(cardId, lang); if (c){ const t = tcgId(c); if (t) fetchGraded([t], 1).then(() => render()); }
+  go({type:'grade', from:S.view});
+}
+function vGrade(){
+  const g = S.grade; if (!g) return '';
+  const c = cached(g.cardId, g.lang), e = g.eid ? entry(g.eid) : null;
+  const name = (e && e.name) || (c && c.name) || 'Kortet';
+  const tid = (e && e.tcg) || (c && tcgId(c));
+  const raw = e && unitValue(e) && !e.grade ? unitValue(e) : c ? ((p => p.cm != null ? p.cm * EUR_DKK : p.tcg != null ? p.tcg * USD_DKK : 0)(prices(c))) : 0;
+  const p10 = gDkk(tid, 'psa10'), p9 = gDkk(tid, 'psa9'), p8 = gDkk(tid, 'psa8');
+  const est = gradeEstimate(g.sc), odds = gradeOdds(est);
+  const fee = g.fee !== '' ? fromCur(+g.fee) : Math.round(25 * USD_DKK), ship = g.ship !== '' ? fromCur(+g.ship) : 150;
+  const ev = est ? odds[0] * p10 + odds[1] * p9 + odds[2] * (p8 || raw) + odds[3] * raw : 0;
+  const gain = ev - raw - fee - ship;
+  const haveP = p10 > 0 && p9 > 0;
+  const verdict = !est ? '' : !haveP ? `<div class="note">Der er ingen gradede priser for kortet, så appen kan ikke regne ud, om det kan betale sig. Se solgte gradede kort på eBay.</div>`
+    : gain > Math.max(100, raw * 0.2) ? `<div class="verdict up"><b>Det kan betale sig ✓</b><span class="small"><span>Forventet gevinst efter gebyrer:</span> <b>${kr(gain)}</b></span></div>`
+    : gain > 0 ? `<div class="verdict mid"><b>Måske</b><span class="small"><span>Lille forventet gevinst:</span> <b>${kr(gain)}</b></span><span class="small">Det afhænger af, om kortet får en høj karakter.</span></div>`
+    : `<div class="verdict down"><b>Det kan nok ikke betale sig</b><span class="small"><span>Forventet tab i forhold til at beholde kortet ugradet:</span> <b>${kr(-gain)}</b></span></div>`;
+  const aiOk = (S.scanModes || []).includes('grade');
+  return `<div class="col">${back()}<h1>Grading-rådgiver</h1><p class="small mut" style="margin:0"><b>${esc(name)}</b><br>Vurdér kortets stand, så regner appen ud, om det kan betale sig at sende det til PSA.</p>
+  <div class="box col"><h3>1. Kortets stand</h3>
+  ${aiOk ? `<button class="btn ghost" data-act="gradeAi" ${g.busy ? 'disabled' : ''}>${g.busy ? 'AI kigger på kortet …' : '📷 Lad AI vurdere et billede af forsiden'}</button>${g.ai ? `<div class="note"><b>AI's vurdering: PSA ${esc(g.ai.estimate)}</b><br>${esc(g.ai.notes || '')}<br><span>Ret selv nedenfor, hvis noget ser forkert ud.</span></div>` : ''}` : ''}
+  ${GRADE_PARTS.map(([k, l, h]) => `<div class="col" style="gap:6px"><span class="small b">${l} <span class="tiny mut" style="font-weight:400">${h}</span></span><div class="pills">${GRADE_LEVELS.map(([v, t]) => `<button class="pill" data-act="gsc" data-k="${k}" data-v="${v}" aria-pressed="${+g.sc[k] === v}">${t}</button>`).join('')}</div></div>`).join('')}
+  ${est ? `<div class="row between"><span>Forventet karakter</span><b class="big" style="font-size:28px">PSA ${est}</b></div>` : '<span class="tiny mut">Vælg en vurdering for alle fire dele.</span>'}</div>
+  <div class="box col"><h3>2. Priser</h3>
+  <div class="price"><span>Ugradet (nu)</span><b>${raw ? kr(raw) : '–'}</b></div>
+  <div class="price"><span>PSA 10</span><b>${p10 ? kr(p10) : '–'}</b></div>
+  <div class="price"><span>PSA 9</span><b>${p9 ? kr(p9) : '–'}</b></div>
+  <div class="price"><span>PSA 8</span><b>${p8 ? kr(p8) : '–'}</b></div>
+  <div class="grid2"><label class="f">Gradering pr. kort (${curSym()})<input class="i" type="number" min="0" step="any" inputmode="decimal" data-g="fee" value="${esc(g.fee)}" placeholder="${esc(curIn(Math.round(25 * USD_DKK)))}"></label><label class="f">Porto og forsikring (${curSym()})<input class="i" type="number" min="0" step="any" inputmode="decimal" data-g="ship" value="${esc(g.ship)}" placeholder="${esc(curIn(150))}"></label></div>
+  <span class="tiny mut">Gradering koster typisk ${usd(25)} pr. kort hos PSA (billigste niveau). Ret tallene, hvis du betaler noget andet.</span></div>
+  ${est ? `<div class="box col"><h3>3. Resultat</h3>
+  <div class="tiny mut">Chance for PSA 10: ${Math.round(odds[0] * 100)} % · PSA 9: ${Math.round(odds[1] * 100)} % · PSA 8: ${Math.round(odds[2] * 100)} % · lavere: ${Math.round(odds[3] * 100)} %</div>
+  ${haveP ? `<div class="price"><span>Forventet værdi gradet</span><b>${kr(ev)}</b></div><div class="price"><span>Minus ugradet værdi og gebyrer</span><b>−${kr(raw + fee + ship)}</b></div>` : ''}
+  ${verdict}<span class="tiny mut">Et skøn – ikke en garanti. PSA vurderer selv kortet.</span></div>` : ''}</div>`;
+}
+async function gradeAi(file){
+  const g = S.grade; if (!g || !file) return;
+  g.busy = true; render();
+  const url = URL.createObjectURL(file), im = new Image();
+  im.onload = async () => {
+    const k = Math.min(1, 2000 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+    const r = await aiCall(c, {mode:'grade', lang:UI}, 2000);
+    g.busy = false;
+    const gr = r.grade;
+    if (gr){ const snap = v => { v = +v || 0; return v >= 9.5 ? 10 : v >= 8.5 ? 9 : v >= 7.5 ? 8 : v >= 5 ? 6 : v > 0 ? 4 : 0; };
+      GRADE_PARTS.forEach(([k2]) => { const v = snap(gr[k2]); if (v) g.sc[k2] = v; }); g.ai = {estimate:gr.estimate || '', notes:gr.notes || ''}; }
+    else toast(r.err === 'month_limit' ? 'Månedens AI-scanninger er brugt op.' : 'AI kunne ikke vurdere billedet. Vurdér selv kortet.');
+    if (S.view && S.view.type === 'grade') render();
+  };
+  im.onerror = () => { g.busy = false; render(); toast('Billedet kunne ikke åbnes.'); };
+  im.src = url;
+}
+
+/* --- byttehandel med venner (bruger kvitterings-systemet, så begge parter bekræfter) --- */
+function startTrade(fid){
+  S.trade = {fid, give:[], get:[], q:'', fq:'', msg:''};
+  if (!S.fcolls[fid]) loadFriendColls(true).then(() => render());
+  go({type:'trade', from:S.view});
+}
+function vTrade(){
+  const t = S.trade; if (!t) return '';
+  const theirs = ((S.fcolls[t.fid] && S.fcolls[t.fid].entries) || (S.friendView && S.friendView.id === t.fid ? S.friendView.entries : [])).filter(e => e.coll !== 'wish');
+  const mine = S.data.entries.filter(e => e.coll !== 'wish');
+  const flt = (list, q) => { q = (q || '').trim().toLowerCase(); return (q ? list.filter(e => [e.name, e.setName, e.localId].join(' ').toLowerCase().includes(q)) : list).slice().sort((a, b) => value(b) - value(a)).slice(0, 60); };
+  const gv = t.give.reduce((a, id) => { const e = entry(id); return a + (e ? unitValue(e) : 0); }, 0);
+  const tv = t.get.reduce((a, id) => { const e = theirs.find(x => x.id === id); return a + (e ? unitValue(e) : 0); }, 0);
+  const wantSet = new Set(S.data.entries.filter(e => e.coll === 'wish').map(ckey));
+  const pick = (e, side, on) => `<button class="tile${on ? ' picked' : ''}" data-act="tPick" data-k="${side}" data-v="${esc(e.id)}" aria-pressed="${on}">${artEl(e.image, e.name, e.qty)}<span class="name">${esc(e.name)}</span><span class="tiny mut">${esc(e.setName || '')} · ${esc(e.localId)}${side === 'get' && wantSet.has(ckey(e)) ? ' · ⭐' : ''}</span><b class="small">${unitValue(e) ? kr(unitValue(e)) : '–'}</b></button>`;
+  const ok = t.give.length + t.get.length > 0 && t.give.length && t.get.length;
+  return `<div class="col">${back()}<h1>Byt med ${esc(pname(t.fid))}</h1><p class="small mut" style="margin:0">Vælg de kort, du giver, og dem, du gerne vil have. ${esc(pname(t.fid))} skal acceptere i sin app, før byttet gennemføres.</p>
+  <div class="kpis"><div class="kpi"><span class="tiny mut">Du giver</span><b>${kr(gv)}</b></div><div class="kpi"><span class="tiny mut">Du får</span><b>${kr(tv)}</b></div><div class="kpi"><span class="tiny mut">Forskel</span><b class="${tv - gv >= 0 ? 'up' : 'down'}">${sgn(tv - gv)}</b></div></div>
+  <div class="box col"><h3>Du giver (${t.give.length})</h3><input class="i" type="search" data-t="q" value="${esc(t.q)}" placeholder="Søg i din samling" aria-label="Søg i din samling">
+  <div class="cards">${flt(mine, t.q).map(e => pick(e, 'give', t.give.includes(e.id))).join('') || '<span class="small mut">Ingen kort.</span>'}</div></div>
+  <div class="box col"><h3>Du får (${t.get.length})</h3>${!theirs.length ? (S.fcolls[t.fid] ? `<p class="small mut" style="margin:0">${esc(pname(t.fid))} deler ikke sin samling, eller den er tom.</p>` : spinner('Henter samlingen …')) : `<input class="i" type="search" data-t="fq" value="${esc(t.fq)}" placeholder="Søg i ${esc(gen(pname(t.fid)))} samling" aria-label="Søg i vennens samling">
+  <div class="cards">${flt(theirs, t.fq).map(e => pick(e, 'get', t.get.includes(e.id))).join('')}</div>`}</div>
+  <label class="f">Besked (valgfri)<input class="i" data-t="msg" value="${esc(t.msg)}" maxlength="140" placeholder="F.eks. Mødes vi i skolen i morgen?"></label>
+  <button class="btn full" data-act="tSend" ${ok ? '' : 'disabled'}>Send bytteforslag</button>
+  ${ok ? '' : '<span class="tiny mut" style="text-align:center">Vælg mindst ét kort på hver side.</span>'}</div>`;
+}
+async function tradeSend(){
+  const t = S.trade; if (!t || !t.give.length || !t.get.length) return;
+  const theirs = (S.fcolls[t.fid] && S.fcolls[t.fid].entries) || (S.friendView ? S.friendView.entries : []);
+  const give = t.give.map(id => entry(id)).filter(Boolean).map(e => cardData(e, {eid:e.id, qty:1, val:Math.round(unitValue(e))}));
+  const get = t.get.map(id => theirs.find(x => x.id === id)).filter(Boolean).map(e => cardData(e, {eid:e.id, qty:1, val:Math.round(unitValue(e))}));
+  const d = new Date();
+  const data = {kind:'trade', no:'KB-' + d.toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(), date:d.toLocaleDateString(loc()), give, get, msg:t.msg.trim().slice(0, 140),
+    name:give.length + ' kort ⇄ ' + get.length + ' kort', qty:1, total:0};
+  const row = {id:uid(), seller:user.id, buyer:t.fid, data, status:'pending'};
+  const btn = $('[data-act="tSend"]'); if (btn){ btn.disabled = true; btn.textContent = 'Sender …'; }
+  const {error} = await sb.from('receipts').insert(row);
+  if (error){ toast('Kunne ikke sende bytteforslaget. Tjek forbindelsen og prøv igen.'); render(); return; }
+  S.receipts.unshift({...row, created_at:new Date().toISOString()}); S.trade = null;
+  toast('Bytteforslaget er sendt til ' + pname(row.buyer) + '.'); go({type:'receipt', kind:'app', id:row.id});
+}
+const gen = n => /[sxz]$/i.test(n) ? n + "'" : n + 's'; // Mads' / Peters
+const isTrade = r => !!(r && r.data && r.data.kind === 'trade');
+function tradePaper(row){
+  const d = row.data || {}, me = row.seller === user.id;
+  const side = (list, title) => `<div class="col" style="gap:4px"><h3>${title}</h3>${(list || []).map(c => `<div class="li" style="padding:6px 0;background:transparent">${artEl(c.image, c.name)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny mut">${esc(c.setName || '')} · ${esc(c.localId || '')}</div></div><b class="nw small">${c.val ? kr(c.val) : ''}</b></div>`).join('')}</div>`;
+  return `<div class="box col">${side(me ? d.give : d.get, 'Du giver')}${side(me ? d.get : d.give, 'Du får')}
+  ${d.msg ? `<div class="note"><span class="tiny mut">${esc(pname(row.seller))}:</span><br>${esc(d.msg)}</div>` : ''}
+  <span class="tiny mut"><span>Bytte nr.</span> ${esc(d.no)} · ${esc(d.date)}</span></div>`;
+}
+async function answerTrade(ok){
+  const row = S.receipts.find(x => x.id === S.view.id); if (!row || !isTrade(row)) return;
+  if (ok){ // tjek at man stadig har kortene
+    const miss = (row.data.get || []).filter(c => !entry(c.eid) && !S.data.entries.some(x => x.cardId === c.cardId && x.coll !== 'wish'));
+    if (miss.length){ toast('Du har ikke længere ' + miss[0].name + '. Afvis byttet, eller tilføj kortet først.'); return; }
+  }
+  const {error} = await sb.from('receipts').update({status: ok ? 'confirmed' : 'rejected'}).eq('id', row.id);
+  if (error){ toast('Kunne ikke gemme dit svar. Måske har du allerede svaret – genindlæs appen.'); return; }
+  row.status = ok ? 'confirmed' : 'rejected';
+  if (ok){
+    (row.data.get || []).forEach(c => takeOne(c.eid, c));
+    const added = (row.data.give || []).map(c => newEntry(c, 'binder', 'Byttet med ' + pname(row.seller) + ' (' + row.data.no + ')'));
+    S.data.entries.push(...added); meta().trades.push(row.id); save();
+    toast('Byttet er gennemført. De nye kort ligger i din Binder.'); priceUp(added);
+  } else toast('Du har afvist byttet.');
+  render();
+}
+// når en ven har accepteret ens bytteforslag, gennemføres det også hos en selv
+function applyTrades(){
+  if (!user) return;
+  const done = new Set((S.data.meta && S.data.meta.trades) || []);
+  const rows = S.receipts.filter(r => isTrade(r) && r.seller === user.id && r.status === 'confirmed' && !done.has(r.id));
+  if (!rows.length) return;
+  const added = [];
+  rows.forEach(r => {
+    (r.data.give || []).forEach(c => takeOne(c.eid, c));
+    (r.data.get || []).forEach(c => added.push(newEntry(c, 'binder', 'Byttet med ' + pname(r.buyer) + ' (' + r.data.no + ')')));
+    meta().trades.push(r.id);
+    S.notes.push({id:uid(), t:Date.now(), kind:'trade', text:pname(r.buyer) + ' har accepteret dit bytte. De nye kort ligger i din Binder.', read:false});
+  });
+  S.data.entries.push(...added); save(); toast(rows.length === 1 ? 'Et bytte er gennemført.' : rows.length + ' byttehandler er gennemført.'); priceUp(added);
+}
+
 /* ---------- visninger ---------- */
 function vSamling(){
   const all = S.data.entries, held = all.filter(e => e.coll !== 'wish');
   const total = held.reduce((a, e) => a + value(e), 0), paid = held.reduce((a, e) => a + (+e.buy || 0) * (+e.qty || 1), 0), cnt = held.reduce((a, e) => a + (+e.qty || 1), 0);
+  const cm = collMap(); if (S.coll !== 'all' && !cm[S.coll]) S.coll = 'all';
   let list = S.coll === 'all' ? all.slice() : all.filter(e => e.coll === S.coll);
   const f = S.filter.trim().toLowerCase();
   if (f) list = list.filter(e => [e.name, e.setName, e.localId].join(' ').toLowerCase().includes(f));
-  list.sort(S.sort === 'name' ? (a, b) => a.name.localeCompare(b.name) : S.sort === 'new' ? (a, b) => String(b.added).localeCompare(String(a.added)) : (a, b) => value(b) - value(a));
+  list.sort(S.sort === 'name' ? (a, b) => a.name.localeCompare(b.name) : S.sort === 'new' ? (a, b) => String(b.added).localeCompare(String(a.added)) : S.sort === 'set' ? (a, b) => String(a.setId).localeCompare(String(b.setId)) || String(a.localId).localeCompare(String(b.localId), undefined, {numeric:true}) : (a, b) => value(b) - value(a));
+  const custom = S.coll.startsWith('c_'), ce = S.collEdit;
+  const tag = e => e.coll === 'wish' ? 'Ønske' : e.coll === 'sale' ? 'Til salg' : e.coll.startsWith('c_') && S.coll === 'all' ? collName(e.coll) : '';
+  const tiles = list.map(e => `<button class="tile" data-act="openEntry" data-v="${esc(e.id)}">${artEl(e.image, e.name, e.qty, e.grade)}<span class="name">${esc(e.name)}</span><span class="tiny mut">${esc(e.setName)} · ${esc(e.localId)}${e.api === 'ja' ? ' · JP' : ''}</span><span class="row between small"><b>${unitValue(e) ? kr(value(e)) : '<span class="mut">–</span>'}</b><span class="tiny mut">${e.alert && (e.alert.below || e.alert.above) ? 'Alarm · ' : ''}${esc(tag(e))}</span></span></button>`).join('');
+  const pockets = list.map(e => ({img:e.image, name:e.name, qty:e.qty, act:'openEntry', v:e.id, have:true}));
   return `<div class="col">
   <div class="box col" style="gap:4px"><div class="row between"><span class="small mut">Samlet værdi</span>${S.refreshing ? '<span class="tiny mut">Opdaterer priser …</span>' : `<button class="btn text tiny" data-act="refresh" style="min-height:32px">Opdater priser</button>`}</div>
   <span class="big">${kr(total)}</span>
   <span class="small mut">${cnt} kort · investeret ${kr(paid)} · <b class="${total - paid >= 0 ? 'up' : 'down'}">${sgn(total - paid)}</b></span></div>
-  <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="saet">Sæt-fremskridt</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button></div>
-  <div class="pills" role="group" aria-label="Vælg samling">${[['all','Alle'],['binder','Binder'],['sale','Til salg'],['wish','Ønskeliste']].map(([k, l]) => `<button class="pill" data-act="coll" data-v="${k}" aria-pressed="${S.coll === k}">${l} ${k === 'all' ? all.length : all.filter(e => e.coll === k).length}</button>`).join('')}</div>
+  <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="saet">Alle sæt</button><button class="btn ghost" data-act="boosters">Boosterpakker</button><button class="btn ghost" data-act="calendar">Nye sæt</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button></div>
+  <div class="pills" role="group" aria-label="Vælg samling">${[['all','Alle']].concat(Object.entries(cm)).map(([k, l]) => `<button class="pill" data-act="coll" data-v="${esc(k)}" aria-pressed="${S.coll === k}">${esc(l)} ${k === 'all' ? all.length : all.filter(e => e.coll === k).length}</button>`).join('')}<button class="pill" data-act="collNew" aria-label="Ny samling">+ Ny samling</button></div>
+  ${ce ? `<div class="box col"><h3>${ce.id ? 'Omdøb samlingen' : 'Ny samling'}</h3><input class="i" id="collName" data-f="collName" value="${esc(ce.name)}" maxlength="30" placeholder="F.eks. Charizard-samling eller Byttekort" aria-label="Navn på samlingen"><div class="row"><button class="btn" data-act="collSave">Gem</button><button class="btn text" data-act="collCancel">Fortryd</button></div></div>`
+  : custom ? `<div class="row wrapr"><button class="btn text small" data-act="collRename">Omdøb</button><button class="btn text small down" data-act="collDel">${S.delArm ? 'Tryk igen – kortene flyttes til Binderen' : 'Slet samlingen'}</button></div>` : ''}
   <div class="row"><input class="i grow" type="search" data-f="filter" value="${esc(S.filter)}" placeholder="Søg i din samling" aria-label="Søg i din samling">
-  <select class="i" style="width:auto" data-f="sort" aria-label="Sortér">${[['value','Værdi'],['name','Navn'],['new','Nyeste']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-  ${list.length ? `<div class="cards">${list.map(e => `<button class="tile" data-act="openEntry" data-v="${esc(e.id)}">${artEl(e.image, e.name, e.qty, e.grade)}<span class="name">${esc(e.name)}</span><span class="tiny mut">${esc(e.setName)} · ${esc(e.localId)}${e.api === 'ja' ? ' · JP' : ''}</span><span class="row between small"><b>${unitValue(e) ? kr(value(e)) : '<span class="mut">–</span>'}</b><span class="tiny mut">${e.alert && (e.alert.below || e.alert.above) ? 'Alarm · ' : ''}${esc(e.coll === 'wish' ? 'Ønske' : e.coll === 'sale' ? 'Til salg' : '')}</span></span></button>`).join('')}</div>`
-  : `<div class="box col" style="align-items:flex-start"><h2>${all.length ? 'Ingen kort matcher' : 'Din samling er tom'}</h2><p class="mut" style="margin:0">Scan dit første kort med kameraet, eller søg efter det.</p><div class="row wrapr"><button class="btn" data-act="tab" data-v="scan">Scan kort</button><button class="btn ghost" data-act="tab" data-v="sog">Søg kort</button></div></div>`}
+  <select class="i" style="width:auto" data-f="sort" aria-label="Sortér">${[['value','Værdi'],['name','Navn'],['new','Nyeste'],['set','Sæt og nummer']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+  ${list.length ? viewToggle() + (S.bmode === 'binder' ? binderHtml(pockets, 'samling:' + S.coll) : `<div class="cards">${tiles}</div>`)
+  : `<div class="box col" style="align-items:flex-start"><h2>${all.length ? (custom && !f ? 'Samlingen er tom' : 'Ingen kort matcher') : 'Din samling er tom'}</h2><p class="mut" style="margin:0">${custom ? 'Åbn et kort og vælg samlingen under "Dit eksemplar", eller vælg den, når du tilføjer et kort.' : 'Scan dit første kort med kameraet, eller søg efter det.'}</p><div class="row wrapr"><button class="btn" data-act="tab" data-v="scan">Scan kort</button><button class="btn ghost" data-act="tab" data-v="sog">Søg kort</button></div></div>`}
   </div>`;
 }
+/* --- digital binder: 3 × 3 lommer pr. side --- */
+const viewToggle = () => `<div class="pills" role="group" aria-label="Visning"><button class="pill" data-act="bmode" data-v="grid" aria-pressed="${S.bmode !== 'binder'}">Liste</button><button class="pill" data-act="bmode" data-v="binder" aria-pressed="${S.bmode === 'binder'}">Binder</button></div>`;
+function binderHtml(items, key){
+  const pages = Math.max(1, Math.ceil(items.length / 9));
+  let p = Math.min(pages - 1, Math.max(0, S.bpage[key] || 0)); S.bpage[key] = p;
+  const slice = items.slice(p * 9, p * 9 + 9); while (slice.length < 9) slice.push(null);
+  return `<div class="binder" data-bkey="${esc(key)}"><div class="bpage">${slice.map(it => !it ? '<div class="pocket empty" aria-hidden="true"></div>'
+    : `<button class="pocket${it.have ? '' : ' miss'}" data-act="${it.act}" data-v="${esc(it.v)}"${it.l ? ` data-l="${esc(it.l)}"` : ''} aria-label="${esc(it.name)}">${it.img ? `<img src="${img(it.img, 'low')}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span class="pnum">${esc(it.num || (it.name || '?'))}</span>${(+it.qty || 1) > 1 ? `<span class="qty">×${esc(it.qty)}</span>` : ''}</button>`).join('')}</div>
+  <div class="row between" style="align-items:center"><button class="btn ghost" data-act="bpage" data-v="-1" data-k="${esc(key)}" ${p ? '' : 'disabled'} aria-label="Forrige side">‹</button><span class="small b">Side ${p + 1} af ${pages}</span><button class="btn ghost" data-act="bpage" data-v="1" data-k="${esc(key)}" ${p < pages - 1 ? '' : 'disabled'} aria-label="Næste side">›</button></div></div>`;
+}
+// stryg til siden på binderen
+function bindBinder(){
+  const b = document.querySelector('.binder'); if (!b || b.dataset.bound) return; b.dataset.bound = '1';
+  let x0 = null, y0 = 0;
+  b.addEventListener('touchstart', ev => { x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; }, {passive:true});
+  b.addEventListener('touchend', ev => { if (x0 == null) return; const dx = ev.changedTouches[0].clientX - x0, dy = ev.changedTouches[0].clientY - y0; x0 = null; if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5){ const k = b.dataset.bkey; S.bpage[k] = (S.bpage[k] || 0) + (dx < 0 ? 1 : -1); render(); } });
+}
 
+function multiBox(){
+  const ai = (S.scanModes || []).includes('multi');
+  return `<div class="box col"><h3>Scan flere kort på én gang</h3><p class="small mut" style="margin:0">Læg kortene ved siden af hinanden, eller tag et billede af en hel binder-side.${ai ? '' : ' Billedet deles op i felter, og hvert felt bruger én AI-scanning.'}</p>
+  ${ai ? '' : `<div class="pills" role="group" aria-label="Antal kort"><button class="pill" data-act="mgrid" data-v="2" aria-pressed="${S.multiGrid === 2}">2 kort (side om side)</button><button class="pill" data-act="mgrid" data-v="4" aria-pressed="${S.multiGrid === 4}">4 kort (2 × 2)</button><button class="pill" data-act="mgrid" data-v="9" aria-pressed="${S.multiGrid === 9}">9 kort (binder-side)</button></div>`}
+  <button class="btn ghost" data-act="multiScan">Tag billede af flere kort</button></div>`;
+}
 function vScan(){
   const sc = S.scan;
   let body = '';
@@ -575,6 +1082,7 @@ function vScan(){
     : `<div class="box col"><h2>Kortet blev ikke fundet</h2><p class="small" style="margin:0">${esc(sc.msg || '')}</p>
       ${sc.img ? `<img src="${esc(sc.img)}" alt="Dit billede" style="width:140px;border-radius:8px;align-self:center">` : ''}
       <ul class="small mut" style="margin:0;padding-left:18px"><li>Tag kortet ud af plastiklommen (genskin gør tallene ulæselige)</li><li>Hold telefonen stille på normal afstand, så billedet er skarpt</li><li>Markér kun selve kortet – ikke bordet omkring</li><li>Virker det ikke, så søg på navnet i stedet</li></ul></div>`}
+    ${multiBox()}
     <div class="row wrapr"><button class="btn" data-act="rescan">Scan igen</button>${cropSrc ? '<button class="btn ghost" data-act="recrop">Markér kortet</button>' : ''}<button class="btn ghost" data-act="toSearch">Søg i stedet</button></div>`;
   } else if (sc.phase === 'nocam'){
     body = `<div class="box col"><h2>Kameraet kunne ikke startes</h2><p class="small mut" style="margin:0">${esc(sc.msg)}</p></div>
@@ -583,7 +1091,8 @@ function vScan(){
     body = `${langPills()}<div class="box col"><p style="margin:0">Appen læser kortets <b>nummer</b> (f.eks. 223/197) og finder det officielle billede og prisen.${S.lang === 'ja' ? ' Japanske kort findes via nummeret – navnet kan ikke læses.' : ''}</p>
     <p class="small mut" style="margin:0">Tag et billede af kortet, og tryk "Brug billede" – så finder AI'en kortet med det samme. Det virker også med glans og plastiklommer.</p></div>
     <label class="btn full" for="camIn">Tag billede af kortet</label>
-    <label class="btn ghost full" for="fileIn">Vælg fra dine billeder</label>`;
+    <label class="btn ghost full" for="fileIn">Vælg fra dine billeder</label>
+    ${multiBox()}`;
   }
   return `<div class="col"><h1>Scan kort</h1>${body}${usageLine()}<span class="tiny mut" style="text-align:center">Version ${APP_VERSION}</span></div>`;
 }
@@ -656,8 +1165,9 @@ function vCard(){
   ${owned.length ? `<span class="small b up">Du har ${owned.reduce((a, e) => a + (+e.qty || 1), 0)} stk.</span>` : ''}</div>
   ${priceBox(c)}
   ${gradedBox(c.name, c.localId, null, tcgId(c))}
+  <button class="btn ghost full" data-act="grade" data-c="${esc(c.id)}" data-l="${esc(lang || 'en')}">Grading-rådgiver: kan det betale sig?</button>
   <div class="box col"><h3>Tilføj til samling</h3>
-  <div class="grid2"><label class="f">Samling<select class="i" id="aColl">${Object.keys(COLLS).map(k => `<option value="${k}">${COLLS[k]}</option>`).join('')}</select></label>
+  <div class="grid2"><label class="f">Samling<select class="i" id="aColl">${Object.entries(collMap()).map(([k, n]) => `<option value="${esc(k)}">${esc(n)}</option>`).join('')}</select></label>
   <label class="f">Antal<input class="i" id="aQty" type="number" min="1" inputmode="numeric" value="1"></label></div>
   <div class="grid2"><label class="f">Gradering<select class="i" id="aCo"><option value="">Ikke gradet</option>${GRADERS.map(g => `<option>${g}</option>`).join('')}</select></label>
   <label class="f">Karakter<select class="i" id="aG">${GRADES.map(g => `<option>${g}</option>`).join('')}</select></label></div>
@@ -685,8 +1195,9 @@ function vEntry(){
   ${a.below || a.above ? `<span class="tiny mut">Nu: ${kr(unitValue(e))} pr. stk.</span>` : ''}</div>
   ${c ? priceBox(c) : spinner('Henter priser …')}
   ${gradedBox(e.name, e.localId, e.grade, e.tcg || (c && tcgId(c)))}
+  ${e.grade ? '' : `<button class="btn ghost full" data-act="grade" data-v="${esc(e.id)}" data-c="${esc(e.cardId)}" data-l="${esc(e.api || 'en')}">Grading-rådgiver: kan det betale sig?</button>`}
   <div class="box col"><h3>Dit eksemplar</h3>
-  <div class="pills" role="group" aria-label="Samling">${Object.keys(COLLS).map(k => `<button class="pill" data-act="move" data-v="${k}" aria-pressed="${e.coll === k}">${COLLS[k]}</button>`).join('')}</div>
+  <div class="pills" role="group" aria-label="Samling">${Object.entries(collMap()).map(([k, n]) => `<button class="pill" data-act="move" data-v="${esc(k)}" aria-pressed="${e.coll === k}">${esc(n)}</button>`).join('')}</div>
   <div class="grid2"><label class="f">Antal<input class="i" type="number" min="1" inputmode="numeric" data-e="qty" value="${esc(e.qty || 1)}"></label>
   <label class="f">Købspris pr. stk. (${curSym()})<input class="i" type="number" min="0" step="any" inputmode="decimal" data-e="buy" value="${esc(curIn(e.buy))}"></label></div>
   <div class="grid2"><label class="f">Gradering<select class="i" data-gr="co"><option value="">Ikke gradet</option>${GRADERS.map(g => `<option${e.grade && e.grade.co === g ? ' selected' : ''}>${g}</option>`).join('')}</select></label>
@@ -702,23 +1213,44 @@ function vEntry(){
 function vSaet(){
   const by = {};
   S.data.entries.filter(e => e.coll !== 'wish').forEach(e => { const k = (e.api || 'en') + ':' + e.setId; (by[k] = by[k] || {id:e.setId, lang:e.api || 'en', name:e.setName, official:e.official, ids:new Set()}).ids.add(e.localId); });
-  const list = Object.values(by).map(s => ({...s, have:s.ids.size, pct: s.official ? Math.min(100, Math.round(s.ids.size / s.official * 100)) : 0})).sort((a, b) => b.pct - a.pct);
-  return `<div class="col">${back('Samling')}<h1>Sæt</h1><p class="small mut" style="margin:0">Se hvor tæt du er på at gøre hvert sæt færdigt. Tryk på et sæt for at se de kort, du mangler.</p>
-  ${list.length ? list.map(s => `<button class="li" data-act="openSet" data-v="${esc(s.id)}" data-l="${esc(s.lang)}" style="flex-direction:column;align-items:stretch;gap:8px"><div class="row between"><b>${esc(s.name)}${s.lang === 'ja' ? ' (JP)' : ''}</b><b class="nw">${s.pct} %</b></div><div class="bar"><i style="width:${s.pct}%"></i></div><div class="row between tiny mut"><span>${s.have} af ${esc(s.official || '?')} kort</span><span>${s.official ? Math.max(0, s.official - s.have) + ' mangler' : ''}</span></div></button>`).join('')
-  : `<div class="box"><p class="mut" style="margin:0">Når du har kort i samlingen, vises dine sæt her.</p></div>`}</div>`;
+  const mine = Object.values(by).map(s => ({...s, have:s.ids.size}));
+  let list;
+  if (S.setsAll){
+    const lang = S.lang, all = S.sets[lang];
+    if (!all){ getSets(lang).then(() => { if (S.tab === 'saet' && !S.view) render(); }).catch(() => {}); return `<div class="col">${back('Samling')}<h1>Sæt</h1>${setsPills()}${spinner('Henter alle sæt …')}</div>`; }
+    list = all.filter(x => !isPocket(x.id + '-1')).map((x, i) => { const m = by[lang + ':' + x.id]; return {id:x.id, lang, name:x.name, official:x.official, have:m ? m.ids.size : 0, i}; }).reverse();
+  } else list = mine;
+  const q = (S.setq || '').trim().toLowerCase();
+  if (q) list = list.filter(s => String(s.name).toLowerCase().includes(q) || String(s.id).toLowerCase().includes(q));
+  list = list.map(s => ({...s, pct: s.official ? Math.min(100, Math.round(s.have / s.official * 100)) : 0}));
+  if (!S.setsAll) list.sort((a, b) => b.pct - a.pct);
+  const shown = list.slice(0, S.setsAll ? 120 : 999);
+  return `<div class="col">${back('Samling')}<h1>Sæt</h1><p class="small mut" style="margin:0">Se hvor tæt du er på at gøre hvert sæt færdigt. Tryk på et sæt for at se kortene som en binder.</p>
+  ${setsPills()}
+  ${S.setsAll ? langPills() : ''}
+  <input class="i" type="search" data-f="setq" value="${esc(S.setq || '')}" placeholder="Søg efter et sæt" aria-label="Søg efter et sæt">
+  ${shown.length ? shown.map(s => `<button class="li" data-act="openSet" data-v="${esc(s.id)}" data-l="${esc(s.lang)}" style="flex-direction:column;align-items:stretch;gap:8px"><div class="row between"><b>${esc(s.name)}${s.lang === 'ja' ? ' (JP)' : ''}</b><b class="nw">${s.pct} %</b></div><div class="bar"><i style="width:${s.pct}%"></i></div><div class="row between tiny mut"><span>${s.have} af ${esc(s.official || '?')} kort</span><span>${s.official ? Math.max(0, s.official - s.have) + ' mangler' : ''}</span></div></button>`).join('')
+  : `<div class="box"><p class="mut" style="margin:0">${q ? 'Intet sæt matcher.' : 'Når du har kort i samlingen, vises dine sæt her. Tryk på "Alle sæt" for at se hele listen.'}</p></div>`}
+  ${list.length > shown.length ? `<p class="small mut" style="text-align:center;margin:0">Viser ${shown.length} af ${list.length} sæt. Søg for at finde ældre sæt.</p>` : ''}</div>`;
 }
+const setsPills = () => `<div class="pills" role="group" aria-label="Hvilke sæt"><button class="pill" data-act="setsAll" data-v="0" aria-pressed="${!S.setsAll}">Mine sæt</button><button class="pill" data-act="setsAll" data-v="1" aria-pressed="${!!S.setsAll}">Alle sæt</button></div>`;
 function vSet(){
   const s = S.setCache[ck(S.view.id, S.view.lang)];
   if (!s) return `<div class="col">${back('Sæt')}${spinner('Henter sættet …')}</div>`;
-  const have = new Set(S.data.entries.filter(e => e.setId === s.id && (e.api || 'en') === S.view.lang && e.coll !== 'wish').map(e => e.localId));
+  const mineHere = S.data.entries.filter(e => e.setId === s.id && (e.api || 'en') === S.view.lang && e.coll !== 'wish');
+  const have = new Set(mineHere.map(e => e.localId));
+  const wish = new Set(S.data.entries.filter(e => e.setId === s.id && (e.api || 'en') === S.view.lang && e.coll === 'wish').map(e => e.localId));
   const official = (s.cardCount && s.cardCount.official) || 0;
   const cards = s.cards || [];
   const mainHave = cards.filter((c, i) => i < official && have.has(c.localId)).length;
   const show = S.view.missing ? cards.filter(c => !have.has(c.localId)) : cards;
+  const pockets = show.map(c => ({img:c.image, name:c.name, num:c.localId, act:'openCard', v:c.id, l:S.view.lang, have:have.has(c.localId)}));
+  const worth = mineHere.reduce((a, e) => a + value(e), 0);
   return `<div class="col">${back('Sæt')}<h1>${esc(s.name)}</h1>
-  <div class="box col" style="gap:8px"><div class="row between"><span>${mainHave} af ${official} kort</span><b>${official ? Math.round(mainHave / official * 100) : 0} %</b></div><div class="bar"><i style="width:${official ? Math.round(mainHave / official * 100) : 0}%"></i></div>${cards.length > official ? `<span class="tiny mut">Sættet har også ${cards.length - official} hemmelige/ekstra kort.</span>` : ''}</div>
+  <div class="box col" style="gap:8px"><div class="row between"><span>${mainHave} af ${official} kort</span><b>${official ? Math.round(mainHave / official * 100) : 0} %</b></div><div class="bar"><i style="width:${official ? Math.round(mainHave / official * 100) : 0}%"></i></div>${cards.length > official ? `<span class="tiny mut">Sættet har også ${cards.length - official} hemmelige/ekstra kort.</span>` : ''}${worth ? `<span class="tiny mut">Dine kort fra sættet er værd ${kr(worth)}.</span>` : ''}${s.releaseDate ? `<span class="tiny mut">Udgivet ${esc(new Date(s.releaseDate).toLocaleDateString(loc()))}</span>` : ''}</div>
   <div class="pills"><button class="pill" data-act="setMissing" data-v="0" aria-pressed="${!S.view.missing}">Alle kort</button><button class="pill" data-act="setMissing" data-v="1" aria-pressed="${!!S.view.missing}">Kun dem jeg mangler</button></div>
-  <div class="cards">${show.map(c => `<button class="tile" data-act="openCard" data-v="${esc(c.id)}" data-l="${esc(S.view.lang)}" style="${have.has(c.localId) ? '' : 'opacity:.45'}">${artEl(c.image, c.name)}<span class="name">${esc(c.name)}</span><span class="tiny mut">${esc(c.localId)}${have.has(c.localId) ? ' · <b class="up">Har</b>' : ''}</span></button>`).join('')}</div></div>`;
+  ${viewToggle()}
+  ${S.bmode === 'binder' ? binderHtml(pockets, 'set:' + s.id + (S.view.missing ? ':m' : '')) : `<div class="cards">${show.map(c => `<button class="tile" data-act="openCard" data-v="${esc(c.id)}" data-l="${esc(S.view.lang)}" style="${have.has(c.localId) ? '' : 'opacity:.45'}">${artEl(c.image, c.name)}<span class="name">${esc(c.name)}</span><span class="tiny mut">${esc(c.localId)}${have.has(c.localId) ? ' · <b class="up">Har</b>' : wish.has(c.localId) ? ' · Ønske' : ''}</span></button>`).join('')}</div>`}</div>`;
 }
 
 function vStat(){
@@ -731,14 +1263,14 @@ function vStat(){
   const days = {}; held.forEach(e => (e.hist || []).forEach(h => { days[h[0]] = (days[h[0]] || 0) + h[1] * EUR_DKK * (+e.qty || 1); }));
   const dayPts = Object.keys(days).sort().map(d => [d, days[d]]);
   const movers = held.filter(e => e.avg30 && e.eur).map(e => ({e, ch:(e.eur - e.avg30) / e.avg30 * 100})).sort((a, b) => Math.abs(b.ch) - Math.abs(a.ch)).slice(0, 5);
-  const confirmed = S.receipts.filter(r => r.status === 'confirmed');
+  const confirmed = S.receipts.filter(r => r.status === 'confirmed' && !isTrade(r));
   const soldApp = confirmed.filter(r => r.seller === user.id), boughtApp = confirmed.filter(r => r.buyer === user.id);
   return `<div class="col"><h1>Statistik</h1>
   <div class="kpis"><div class="kpi"><span class="tiny mut">Værdi</span><b>${kr(total)}</b></div><div class="kpi"><span class="tiny mut">Investeret</span><b>${kr(paid)}</b></div><div class="kpi"><span class="tiny mut">Gevinst</span><b class="${total - paid >= 0 ? 'up' : 'down'}">${sgn(total - paid)}</b></div></div>
   <div class="box col"><h3>Samlingens værdi over tid</h3>${dayPts.length >= 2 ? sparkline(dayPts) : '<p class="small mut" style="margin:0">Grafen fyldes ud, efterhånden som appen gemmer priser – én gang om dagen, når du åbner den.</p>'}</div>
   <div class="box col"><h3>Største bevægelser (30 dage)</h3>${movers.length ? movers.map(m => `<button class="li" data-act="openEntry" data-v="${esc(m.e.id)}" style="padding:6px 0;background:transparent">${artEl(m.e.image, m.e.name)}<div class="grow"><div class="b">${esc(m.e.name)}</div><div class="tiny mut">${esc(m.e.setName)}</div></div><b class="nw ${m.ch >= 0 ? 'up' : 'down'}">${pct(m.ch)}</b></button>`).join('') : '<span class="small mut">Ingen data endnu.</span>'}</div>
   <div class="box col"><h3>Dyreste kort</h3>${top.length ? top.map(e => `<button class="li" data-act="openEntry" data-v="${esc(e.id)}" style="padding:6px 0;background:transparent">${artEl(e.image, e.name)}<div class="grow"><div class="b">${esc(e.name)}</div><div class="tiny mut">${esc(e.setName)}</div></div><b class="nw">${kr(unitValue(e))}</b></button>`).join('') : '<span class="small mut">Ingen kort endnu.</span>'}</div>
-  <div class="box col"><h3>Værdi pr. samling</h3>${bars(group(e => COLLS[e.coll]))}</div>
+  <div class="box col"><h3>Værdi pr. samling</h3>${bars(group(e => collName(e.coll)))}</div>
   <div class="box col"><h3>Værdi pr. sæt</h3>${bars(group(e => e.setName).slice(0, 10))}</div>
   <div class="box col"><h3>Handler</h3>
   <div class="row between small"><span>Solgt til brugere (bekræftet): ${soldApp.length}</span><b>${kr(soldApp.reduce((a, r) => a + (+r.data.total || 0), 0))}</b></div>
@@ -852,6 +1384,10 @@ function vReceipt(){
   }
   const row = S.receipts.find(x => x.id === v.id); if (!row){ S.view = null; return vKvit(); }
   const st = statusOf(row), r = rData(row), needMe = row.buyer === user.id && row.status === 'pending';
+  if (isTrade(row)) return `<div class="col">${back()}<h1>${needMe ? 'Bytteforslag' : 'Byttehandel'}</h1>
+  <div class="row" style="border:2px solid ${st.col};border-radius:12px;padding:12px 14px;gap:10px"><span style="width:10px;height:10px;border-radius:50%;background:${st.col};flex:none"></span><b>${esc(row.status === 'rejected' ? 'Afvist' : row.status === 'confirmed' ? 'Byttet er gennemført' : needMe ? pname(row.seller) + ' vil bytte med dig' : 'Venter på at ' + pname(row.buyer) + ' svarer')}</b></div>
+  ${tradePaper(row)}
+  ${needMe ? `<button class="btn full" data-act="tAccept">Accepter byttet</button><p class="small mut" style="text-align:center;margin:0">Dine kort fjernes fra samlingen, og de nye lægges i din Binder.</p><button class="btn danger full" data-act="tReject">Afvis</button>` : ''}</div>`;
   return `<div class="col">${back()}<h1>${needMe ? 'Bekræft dit køb' : 'Kvittering'}</h1>
   <div class="row" style="border:2px solid ${st.col};border-radius:12px;padding:12px 14px;gap:10px"><span style="width:10px;height:10px;border-radius:50%;background:${st.col};flex:none"></span><b>${esc(st.t)}</b></div>
   ${paper(r, '<span style="color:#5C626C;font-size:12px">Kvitteringen ligger på både sælgers og købers konto. Når køberen har svaret, er den låst og kan ikke ændres.</span>')}
@@ -871,6 +1407,7 @@ function vKvit(){
 }
 function rcRow(row){
   const st = statusOf(row), sold = row.seller === user.id, d = row.data || {};
+  if (isTrade(row)) return `<button class="li" data-act="openR" data-v="${esc(row.id)}"><div class="grow col" style="gap:2px"><span class="b">🔄 Bytte: ${esc(d.name)}</span><span class="tiny mut">Med ${esc(pname(sold ? row.buyer : row.seller))} · ${esc(d.date || '')}</span><span class="tiny b" style="color:${st.col}">${esc(row.status === 'pending' && !sold ? 'Venter på dig' : row.status === 'pending' ? 'Venter på svar' : st.s)}</span></div></button>`;
   return `<button class="li" data-act="openR" data-v="${esc(row.id)}"><div class="grow col" style="gap:2px"><span class="b">${esc(d.qty)} × ${esc(d.name)}</span><span class="tiny mut">${sold ? 'Solgt til' : 'Købt af'} ${esc(pname(sold ? row.buyer : row.seller))} · ${esc(d.date || '')}</span><span class="tiny b" style="color:${st.col}">${esc(st.s)}</span></div><b class="nw">${krDK(d.total)}</b></button>`;
 }
 
@@ -885,6 +1422,7 @@ function vVenner(){
   ${inc.length ? `<div class="col" style="gap:8px"><h3>Venneanmodninger</h3>${inc.map(f => `<div class="li">${avatar(S.profiles[f.requester], 40)}<div class="grow"><div class="b">${esc(pname(f.requester))}</div><div class="tiny mut">${esc(puser(f.requester))}</div></div><button class="btn" data-act="fAccept" data-v="${f.id}" style="min-height:40px">Accepter</button><button class="btn text" data-act="fRemove" data-v="${f.id}">Afvis</button></div>`).join('')}</div>` : ''}
   <div class="col" style="gap:8px"><h3>Dine venner (${fr.length})</h3>
   ${fr.length ? fr.map(id => `<button class="li" data-act="openFriend" data-v="${esc(id)}">${avatar(S.profiles[id], 40)}<div class="grow"><div class="b">${esc(pname(id))}</div><div class="tiny mut">${esc(puser(id))}</div></div><span class="mut">›</span></button>`).join('') : '<div class="box"><p class="mut small" style="margin:0">Du har ingen venner i appen endnu. Søg efter deres brugernavn ovenfor.</p></div>'}</div>
+  ${socialBoxes()}
   ${out.length ? `<div class="col" style="gap:8px"><h3>Sendte anmodninger</h3>${out.map(f => `<div class="li">${avatar(S.profiles[f.addressee], 36)}<div class="grow"><div class="b">${esc(pname(f.addressee))}</div><div class="tiny mut">Venter på svar</div></div><button class="btn text" data-act="fRemove" data-v="${f.id}">Annullér</button></div>`).join('')}</div>` : ''}</div>`;
 }
 function fhitsHtml(){
@@ -990,6 +1528,7 @@ function vFriend(){
   <div class="box col" style="gap:4px"><span class="small mut">Samlingens værdi</span><span class="big">${kr(total)}</span><span class="small mut">${fv.entries.filter(e => e.coll !== 'wish').length} kort · ${fv.entries.filter(e => e.coll === 'wish').length} på ønskelisten</span></div>
   <div class="pills"><button class="pill" data-act="fvColl" data-v="have" aria-pressed="${fv.coll !== 'wish'}">Samling</button><button class="pill" data-act="fvColl" data-v="wish" aria-pressed="${fv.coll === 'wish'}">Ønskeliste</button></div>
   ${list.length ? `<div class="cards">${list.sort((a, b) => value(b) - value(a)).map(e => `<button class="tile" data-act="openCard" data-v="${esc(e.cardId)}" data-l="${esc(e.api || 'en')}">${artEl(e.image, e.name, e.qty)}<span class="name">${esc(e.name)}</span><span class="tiny mut">${esc(e.setName)} · ${esc(e.localId)}</span><b class="small">${unitValue(e) ? kr(value(e)) : '–'}</b></button>`).join('')}</div>` : '<p class="mut small">Ingen kort her.</p>'}`}
+  ${fv.hidden ? '' : `<button class="btn full" data-act="trade" data-v="${esc(id)}">🔄 Foreslå et bytte</button>`}
   <button class="btn danger full" data-act="unfriend">${S.delArm ? 'Tryk igen for at fjerne som ven' : 'Fjern som ven'}</button></div>`;
 }
 
@@ -1002,6 +1541,7 @@ function vProfil(){
   <label class="f">Visningsnavn<input class="i" data-p="display_name" value="${esc(p.display_name || '')}" maxlength="40" placeholder="Valgfrit, f.eks. dit fornavn"></label>
   <div class="col" style="gap:6px"><span class="small b mut">Farve</span><div class="row wrapr">${COLORS.map(c => `<button class="swatch" data-act="color" data-v="${c}" aria-label="Vælg farve" aria-pressed="${p.color === c}" style="background:${c}"></button>`).join('')}</div></div>
   <button class="li" data-act="toggleShare" aria-pressed="${!!p.share_collection}" style="border:1px solid var(--line)"><span style="width:24px;height:24px;border-radius:6px;border:2px solid ${p.share_collection ? 'var(--acc)' : 'var(--mut)'};background:${p.share_collection ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none" aria-hidden="true">${p.share_collection ? '✓' : ''}</span><span><b>Del min samling med venner</b><br><span class="tiny mut">Venner kan se dine kort og din ønskeliste – aldrig købspriser eller noter.</span></span></button></div>
+  ${badgesBox()}
   <div class="box col"><h3>Korttype</h3><p class="small mut" style="margin:0">Du samler på: <b>${esc(curGame().name)}</b>. Flere korttyper kommer senere.</p><button class="btn ghost" data-act="pickGame">Skift korttype</button></div>
   <div class="box col"><h3>Log ind</h3><p class="small mut" style="margin:0">${remembered() ? 'Du er husket på denne telefon i 7 dage efter sidste brug.' : 'Du skal logge ind igen, når appen lukkes. Vælg "Husk mig" ved næste login for at blive husket i 7 dage.'}</p></div>
   <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="venner">Venner</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button><button class="btn ghost" data-act="tab" data-v="noter">Beskeder</button></div>
@@ -1018,11 +1558,11 @@ function vNoter(){
   const inc = incomingReq(), pend = toConfirm(), notes = S.notes.slice().reverse();
   const empty = !inc.length && !pend.length && !notes.length;
   return `<div class="col">${back()}<h1>Beskeder</h1>
-  ${pend.map(r => `<button class="li" data-act="openR" data-v="${esc(r.id)}" style="border:2px solid var(--acc)"><div class="grow"><div class="b">${esc(pname(r.seller))} har registreret et salg til dig</div><div class="tiny mut">${esc(r.data.name)} · ${kr(r.data.total)} · tryk for at bekræfte</div></div></button>`).join('')}
+  ${pend.map(r => isTrade(r) ? `<button class="li" data-act="openR" data-v="${esc(r.id)}" style="border:2px solid var(--acc)"><div class="grow"><div class="b">${esc(pname(r.seller))} vil bytte kort med dig</div><div class="tiny mut">${esc(r.data.name)} · tryk for at se forslaget</div></div></button>` : `<button class="li" data-act="openR" data-v="${esc(r.id)}" style="border:2px solid var(--acc)"><div class="grow"><div class="b">${esc(pname(r.seller))} har registreret et salg til dig</div><div class="tiny mut">${esc(r.data.name)} · ${kr(r.data.total)} · tryk for at bekræfte</div></div></button>`).join('')}
   ${inc.map(f => `<button class="li" data-act="tab" data-v="venner"><div class="grow"><div class="b">${esc(pname(f.requester))} vil være venner</div><div class="tiny mut">${esc(puser(f.requester))} · tryk for at svare</div></div></button>`).join('')}
   ${notes.map(n => `<button class="li" data-act="${n.entry ? 'openEntry' : 'noop'}" data-v="${esc(n.entry || '')}" style="${n.read ? '' : 'border:1px solid var(--acc)'}"><div class="grow"><div class="b">${esc(n.text)}</div><div class="tiny mut">${esc(new Date(n.t).toLocaleString(loc()))}</div></div></button>`).join('')}
   ${empty ? '<div class="box"><p class="mut" style="margin:0">Ingen beskeder. Her kommer prisalarmer, venneanmodninger og køb, du skal bekræfte.</p></div>' : ''}
-  ${notes.length ? '<button class="btn text" data-act="clearNotes">Ryd prisbeskeder</button>' : ''}</div>`;
+  ${notes.length ? '<button class="btn text" data-act="clearNotes">Ryd beskeder</button>' : ''}</div>`;
 }
 
 
@@ -1133,7 +1673,7 @@ function render(){
   if (!v && !S.sheet && S.tab === 'scan' && S.scan.phase === 'live' && stream && $('#vid') && app.dataset.live === '1'){ updateBadges(); return; }
   app.dataset.live = (!v && S.tab === 'scan' && S.scan.phase === 'live') ? '1' : '';
   let html;
-  if (v){ html = v.type === 'card' ? vCard() : v.type === 'entry' ? vEntry() : v.type === 'set' ? vSet() : v.type === 'sell' ? vSell() : v.type === 'receipt' ? vReceipt() : v.type === 'friend' ? vFriend() : v.type === 'myqr' ? vMyQr() : v.type === 'scanqr' ? vScanQr() : v.type === 'addfriend' ? vAddFriend() : ''; }
+  if (v){ html = v.type === 'card' ? vCard() : v.type === 'entry' ? vEntry() : v.type === 'set' ? vSet() : v.type === 'sell' ? vSell() : v.type === 'receipt' ? vReceipt() : v.type === 'friend' ? vFriend() : v.type === 'myqr' ? vMyQr() : v.type === 'scanqr' ? vScanQr() : v.type === 'addfriend' ? vAddFriend() : v.type === 'boosters' ? vBoosters() : v.type === 'booster' ? vBooster() : v.type === 'calendar' ? vCalendar() : v.type === 'multi' ? vMulti() : v.type === 'grade' ? vGrade() : v.type === 'trade' ? vTrade() : ''; }
   else html = ({home:vHome, scan:vScan, sog:vSog, saet:vSaet, stat:vStat, venner:vVenner, kvit:vKvit, profil:vProfil, noter:vNoter})[S.tab]?.() ?? vSamling();
   // kameraet må ikke tegnes om (det blinker og mister billedet), så vi flytter det levende video-element over i den nye side
   const oldVid = $('#vid');
@@ -1147,6 +1687,7 @@ function render(){
   if (!v && S.tab === 'scan' && S.scan.phase === 'crop') bindCrop();
   if (v && v.type === 'myqr') drawMyQr();
   if (v && v.type === 'sell') bindSigPads();
+  bindBinder();
   updateBadges();
 }
 function go(view){ S.view = view; S.delArm = false; render(); window.scrollTo(0, 0); }
@@ -1212,6 +1753,7 @@ async function fromFile(file){
     const k = Math.min(1, 3200 / Math.max(im.width, im.height)); const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
     c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url); stopCam();
     cropSrc = c;
+    if (S.multiNext){ S.multiNext = false; window.scrollTo(0, 0); multiScan(c); return; }
     S.tab = 'scan'; S.view = null; window.scrollTo(0, 0);
     identify(c, true);
   };
@@ -1305,7 +1847,7 @@ async function visualRank(canvas, cands, onStep){
 /* ---------- AI-scanning (Google Gemini via vores server-funktion "scan") ---------- */
 async function loadScanUsage(){
   if (!sb || !user) return;
-  try { const res = await sb.functions.invoke('scan', {body:{usage:true}}); const d = res && res.data; if (d && d.limit){ S.scanUsage = {used:d.used, limit:d.limit}; if (S.tab === 'scan' && !S.view) render(); } } catch(e){}
+  try { const res = await sb.functions.invoke('scan', {body:{usage:true}}); const d = res && res.data; if (d && d.limit){ S.scanUsage = {used:d.used, limit:d.limit}; S.scanModes = d.modes || []; if (S.tab === 'scan' && !S.view) render(); } } catch(e){}
 }
 const usageLine = () => { const u = S.scanUsage; if (!u) return ''; const left = Math.max(0, u.limit - u.used); return `<span class="tiny mut" style="text-align:center">AI-scanninger denne måned: ${u.used.toLocaleString(loc())} af ${u.limit.toLocaleString(loc())} brugt${left ? '' : ' – resten af måneden bruges den simple tekstlæser'}</span>`; };
 async function aiScan(canvas){
@@ -1599,7 +2141,7 @@ async function openSet(id, lang){ lang = lang || 'en'; go({type:'set', id, lang,
 async function openFriend(id){
   S.friendView = null; go({type:'friend', id});
   const {data, error} = await sb.rpc('friend_collection', {friend:id});
-  S.friendView = {id, coll:'have', entries:(data || []), hidden: !error && (!data || !data.length) && S.profiles[id] && S.profiles[id].share_collection === false};
+  S.friendView = {id, coll:'have', entries:(data || []).filter(x => x && !x.meta), hidden: !error && (!data || !data.length) && S.profiles[id] && S.profiles[id].share_collection === false};
   if (S.view && S.view.id === id) render();
 }
 // hurtig tilføjelse med "+" øverst til højre: 1 stk. i Binderen, ikke gradet, Near Mint
@@ -1620,7 +2162,7 @@ function addCard(){
   if ($('#aCo').value){ e.grade = {co:$('#aCo').value, g:$('#aG').value}; e.cond = 'Gradet (PSA/BGS/CGC)'; }
   applyPrice(e, c); applyGraded(e);
   S.data.entries.push(e); save();
-  toast(e.name + ' er lagt i ' + COLLS[e.coll] + '.');
+  toast(e.name + ' er lagt i ' + collName(e.coll) + '.');
   S.scan = {phase:'idle'}; S.tab = 'samling'; openEntry(e.id);
 }
 async function doSell(){
@@ -1690,7 +2232,9 @@ document.addEventListener('click', async ev => {
   if (a !== 'del' && a !== 'unfriend') S.delArm = false;
   switch (a){
     case 'tab': stopCam(); if (v === 'scan'){ const ci = $('#camIn'); if (ci) ci.click(); S.scan = {phase:'idle'}; loadScanUsage(); } S.tab = v; S.view = null; if (v === 'home') loadHome(); if (v === 'noter'){ render(); S.notes.forEach(n => n.read = true); persistLocal(); updateBadges(); window.scrollTo(0, 0); return; } render(); window.scrollTo(0, 0); if (['venner','kvit'].includes(v)) loadSocial(); return;
-    case 'back': if (S.view && S.view.type === 'sell'){ const id = S.sell.id; S.sell = null; go({type:'entry', id}); } else if (S.view) go(null); else { S.tab = 'home'; render(); window.scrollTo(0, 0); } return;
+    case 'back': if (S.view && S.view.type === 'sell'){ const id = S.sell.id; S.sell = null; go({type:'entry', id}); }
+      else if (S.view && (S.view.type === 'grade' || S.view.type === 'trade') && S.view.from) go(S.view.from);
+      else if (S.view && S.view.type === 'booster') go({type:'boosters'}); else if (S.view) go(null); else { S.tab = 'home'; render(); window.scrollTo(0, 0); } return;
     case 'coll': S.coll = v; break;
     case 'lang': S.lang = v; S.search = {q:'', results:null, busy:false, err:''}; S.sf.rarity = ''; break;
     case 'refresh': refreshPrices(true); return;
@@ -1755,7 +2299,7 @@ document.addEventListener('click', async ev => {
       S.delAcc = false; toast('Din konto er slettet.'); stopCam(); user = null; await sb.auth.signOut(); authScreen('login', 'Din konto og samling er slettet.', true); return; }
     case 'clearNotes': S.notes = []; persistLocal(); break;
     case 'export': exportData(); return;
-    case 'logout': clearLogin(); stopCam(); user = null; S.data = {entries:[], sold:[]}; S.profile = null; await sb.auth.signOut(); return;
+    case 'logout': clearLogin(); stopCam(); user = null; S.data = {entries:[], sold:[], meta:null}; S.profile = null; await sb.auth.signOut(); return;
     case 'noop': return;
     case 'openSheet': S.sheet = v; if (v === 'search') loadRarities(S.lang); break;
     case 'closeSheet': S.sheet = null; render(); if (S.tab === 'sog' && !S.view) { if (S.search.q || S.sf.rarity) doSearch(S.search.q); } return;
@@ -1764,10 +2308,44 @@ document.addEventListener('click', async ev => {
     case 'resetFilter': if (v === 'search') S.sf = {serie:'all', rarity:'', price:'all', sort:'rel', grade:'raw'}; else S.hf = {serie:'all', price:'all', hot:true, pop:true, sets:true, mine:true, grade:'raw'}; break;
     case 'homeReload': loadHome(true); return;
     case 'homeMode': S.home.mode = v; break;
+    case 'collNew': S.collEdit = {id:null, name:''}; render(); setTimeout(() => { const n = $('#collName'); if (n) n.focus(); }, 50); return;
+    case 'collRename': { const c = meta().colls.find(x => x.id === S.coll); if (c) S.collEdit = {id:c.id, name:c.name}; break; }
+    case 'collSave': collSave(); return;
+    case 'collCancel': S.collEdit = null; break;
+    case 'collDel': if (!S.delArm){ S.delArm = true; break; } collDelete(); return;
+    case 'bmode': S.bmode = v; try { localStorage.setItem('kortscanner.bmode', v); } catch(e){} break;
+    case 'bpage': S.bpage[b.dataset.k] = (S.bpage[b.dataset.k] || 0) + (+v); break;
+    case 'setsAll': S.setsAll = v === '1'; break;
+    case 'boosters': S.newBooster = null; go({type:'boosters'}); return;
+    case 'nbStart': S.newBooster = {lang:'en', q:'', price:''}; getSets('en').then(() => render()).catch(() => {}); break;
+    case 'nbLang': S.newBooster.lang = v; break;
+    case 'nbCancel': S.newBooster = null; break;
+    case 'nbPick': { const nb = S.newBooster, pr = parseFloat(($('#bPrice') || {}).value || nb.price); const bo = {id:'b_' + uid(), setId:v, setName:b.dataset.n, lang:nb.lang, price:pr > 0 ? fromCur(pr) : 0, at:new Date().toISOString()}; meta().boosters.push(bo); S.newBooster = null; save(); go({type:'booster', id:bo.id, q:''}); return; }
+    case 'openBooster': go({type:'booster', id:v, q:''}); return;
+    case 'bAdd': boosterAdd(v); return;
+    case 'bRemove': S.data.entries = S.data.entries.filter(e => e.id !== v); save(); toast('Kortet er fjernet fra pakken og samlingen.'); break;
+    case 'bDel': { if (!S.delArm){ S.delArm = true; break; } const m = meta(); S.data.entries.forEach(e => { if (e.booster === S.view.id) delete e.booster; }); m.boosters = m.boosters.filter(x => x.id !== S.view.id); save(); toast('Pakken er slettet.'); go({type:'boosters'}); return; }
+    case 'calendar': go({type:'calendar'}); return;
+    case 'remind': { const m = meta(); if (m.remind.includes(v)){ m.remind = m.remind.filter(x => x !== v); toast('Du får ikke besked om ' + v + '.'); } else { m.remind.push(v); toast('Du får besked i appen, når ' + v + ' udkommer.'); } save(); break; }
+    case 'rank': S.rank = v; break;
+    case 'multiScan': S.multiNext = true; { const ci = $('#camIn'); if (ci) ci.click(); } return;
+    case 'mgrid': S.multiGrid = +v; break;
+    case 'mToggle': { const it = S.multi && S.multi.items[+v]; if (it) it.on = !it.on; break; }
+    case 'mAdd': multiAdd(); return;
+    case 'grade': openGrade(b.dataset.c, b.dataset.l, v || null); return;
+    case 'gsc': S.grade.sc[b.dataset.k] = +v; break;
+    case 'gradeAi': { const gi = $('#gradeIn'); if (gi) gi.click(); return; }
+    case 'trade': startTrade(v); return;
+    case 'tPick': { const t = S.trade, k = b.dataset.k; t[k] = t[k].includes(v) ? t[k].filter(x => x !== v) : t[k].concat(v); const y = window.scrollY; render(); window.scrollTo(0, y); return; }
+    case 'tSend': tradeSend(); return;
+    case 'tAccept': answerTrade(true); return;
+    case 'tReject': answerTrade(false); return;
     default: return;
   }
   render();
 });
+// tegn siden om, men behold markøren i søgefeltet
+function keepFocus(t){ const sel = t.dataset.f ? `[data-f="${t.dataset.f}"]` : t.dataset.nb ? `[data-nb="${t.dataset.nb}"]` : t.dataset.bq ? '[data-bq]' : `[data-t="${t.dataset.t}"]`, pos = t.selectionStart, y = window.scrollY; render(); window.scrollTo(0, y); const n = $(sel); if (n){ n.focus(); try { n.setSelectionRange(pos, pos); } catch(e){} } }
 document.addEventListener('input', ev => {
   const t = ev.target; if (!user) return;
   if (t.dataset.f === 'filter'){ S.filter = t.value; const pos = t.selectionStart; render(); const n = $('[data-f="filter"]'); if (n){ n.focus(); try { n.setSelectionRange(pos, pos); } catch(e){} } }
@@ -1775,11 +2353,20 @@ document.addEventListener('input', ev => {
   else if (t.dataset.f === 'fq') friendSearch(t.value);
   else if (t.dataset.s === 'q' && S.sell) buyerSearch(t.value);
   else if (t.dataset.s && S.sell){ S.sell[t.dataset.s] = t.value; }
+  else if (t.dataset.f === 'collName' && S.collEdit){ S.collEdit.name = t.value; }
+  else if (t.dataset.f === 'setq'){ S.setq = t.value; keepFocus(t); }
+  else if (t.dataset.nb && S.newBooster){ S.newBooster[t.dataset.nb] = t.value; if (t.dataset.nb === 'q') keepFocus(t); }
+  else if (t.dataset.bq && S.view && S.view.type === 'booster'){ S.view.q = t.value; keepFocus(t); }
+  else if (t.dataset.t && S.trade){ S.trade[t.dataset.t] = t.value; if (t.dataset.t !== 'msg') keepFocus(t); }
+  else if (t.dataset.g && S.grade){ S.grade[t.dataset.g] = t.value; }
 });
 document.addEventListener('change', ev => {
   const t = ev.target;
   if (t.id === 'fileIn' || t.id === 'camIn'){ fromFile(t.files[0]); t.value = ''; return; }
   if (t.id === 'importIn'){ importData(t.files[0]); t.value = ''; return; }
+  if (t.id === 'gradeIn'){ gradeAi(t.files[0]); t.value = ''; return; }
+  if (t.dataset.mi != null && S.multi && t.value){ const it = S.multi.items[+t.dataset.mi], a = it && it.alt.find(x => x.id === t.value); if (a){ it.alt = [it.c].concat(it.alt.filter(x => x.id !== a.id)); it.c = a; it.on = true; render(); } return; }
+  if (t.dataset.g && S.grade){ S.grade[t.dataset.g] = t.value; render(); return; }
   if (!user) return;
   if (t.dataset.f === 'sort'){ S.sort = t.value; render(); }
   else if (t.dataset.e && S.view && S.view.type === 'entry'){

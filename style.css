@@ -115,3 +115,29 @@ html[lang=ja] .tabs button{font-size:11px;white-space:nowrap;letter-spacing:-.2p
 .sighint{position:absolute;inset:0;display:grid;place-items:center;color:#9AA0AA;pointer-events:none;font-size:14px}
 .sigrow{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .sigbox{display:flex;flex-direction:column;gap:2px;border-bottom:1px solid #C9C4B8;padding-bottom:4px}
+/* digital binder */
+.binder{display:flex;flex-direction:column;gap:10px}
+.bpage{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px;border-radius:14px;background:linear-gradient(135deg,#1d2a3f,#141b28);border:2px solid #2a3850;box-shadow:inset 0 0 0 4px rgba(255,255,255,.03)}
+.pocket{position:relative;aspect-ratio:63/88;border-radius:7px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);overflow:hidden;padding:0;display:grid;place-items:center;cursor:pointer;color:var(--mut)}
+.pocket img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pocket::after{content:"";position:absolute;inset:0;background:linear-gradient(160deg,rgba(255,255,255,.18),transparent 38%);pointer-events:none}
+.pocket.miss img{opacity:.22;filter:grayscale(1)}
+.pocket.empty{cursor:default;background:rgba(255,255,255,.03);border-style:dashed}
+.pocket .pnum{font-size:11px;font-weight:700;padding:2px;text-align:center}
+.pocket img+.pnum{position:absolute;bottom:3px;left:3px;background:rgba(0,0,0,.6);color:#fff;border-radius:4px;padding:0 4px;font-size:10px}
+.pocket:not(.miss) img+.pnum{display:none}
+.pocket .qty{position:absolute;top:3px;right:3px;z-index:1}
+/* badges */
+.badges{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.badgei{display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;padding:10px 6px;border-radius:12px;border:1px solid var(--line);opacity:.45;filter:grayscale(1)}
+.badgei.on{opacity:1;filter:none;border-color:var(--acc);background:rgba(255,203,61,.08)}
+.bico{font-size:28px;line-height:1.1}
+.rankno{width:34px;text-align:center;font-weight:700;flex:none}
+.regtag{font-size:12px;font-weight:600;white-space:nowrap;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
+/* grading */
+.verdict{display:flex;flex-direction:column;gap:2px;padding:12px 14px;border-radius:12px;border:2px solid}
+.verdict.up{border-color:var(--up)}.verdict.mid{border-color:var(--acc)}.verdict.down{border-color:var(--down)}
+/* byttehandel */
+.tile.picked{outline:3px solid var(--acc);outline-offset:-1px}
+.mcheck{width:30px;height:30px;flex:none;border-radius:8px;border:2px solid var(--mut);background:transparent;color:var(--accInk);font-weight:700;display:grid;place-items:center;padding:0}
+.mcheck[aria-pressed="true"]{background:var(--acc);border-color:var(--acc)}

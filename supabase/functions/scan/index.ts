@@ -24,6 +24,18 @@ Answer ONLY with JSON:
  "notes": "short reason"}
 If there is no Pokémon card in the image, answer {"name": "", "confidence": 0}.`;
 
+const PROMPT_MULTI = `You identify ALL Pokémon Trading Card Game cards in a photo (for example a binder page with up to 9 cards, or cards laid out on a table).
+For each card read the name at the top, the collector number at the bottom and the set. Use your knowledge of Pokémon cards.
+Answer ONLY with JSON: {"cards": [{"name": "card name in English", "number": "collector number as printed or ''", "set": "English set name or ''", "year": "", "language": "en, ja, ...", "confidence": 0.0-1.0,
+ "box": [x0, y0, x1, y1]}]} where box is the card's position as fractions (0-1) of the image width/height, left-to-right, top-to-bottom order.
+If there are no Pokémon cards, answer {"cards": []}.`;
+
+const PROMPT_GRADE = `You are an experienced Pokémon card grader (PSA standards). Look at the photo of the card front and estimate its condition.
+Score each part from 1 to 10 like PSA would: centering (are the borders even left/right and top/bottom), corners (sharp, no whitening), edges (no whitening, chips or nicks), surface (no scratches, dents, print lines, fingerprints).
+Be honest and slightly strict; a photo can hide flaws. Answer ONLY with JSON:
+{"centering": 1-10, "corners": 1-10, "edges": 1-10, "surface": 1-10, "estimate": "likely PSA grade, e.g. '9' or '8-9'", "notes": "one short sentence in LANGUAGE about the most important flaw or that it looks clean"}
+If there is no card in the image, answer {"estimate": ""}.`;
+
 const GEMINI_MODELS = (Deno.env.get('GEMINI_MODELS') || 'gemini-3.5-flash,gemini-flash-latest,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-flash-lite-latest').split(',');
 const CLAUDE_MODEL = Deno.env.get('CLAUDE_MODEL') || 'claude-haiku-5-5';
 
@@ -38,7 +50,7 @@ function parseCard(text: string) {
 
 type Result = { card?: unknown; model?: string; err?: string };
 
-async function tryGemini(img: string): Promise<Result> {
+async function tryGemini(img: string, prompt = PROMPT): Promise<Result> {
   const key = Deno.env.get('GEMINI_API_KEY');
   if (!key) return { err: 'gemini: no key' };
   let last = '';
@@ -47,7 +59,7 @@ async function tryGemini(img: string): Promise<Result> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: 'image/jpeg', data: img } }] }],
+        contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: img } }] }],
         generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
       }),
     });
@@ -63,7 +75,7 @@ async function tryGemini(img: string): Promise<Result> {
   return { err: 'gemini: ' + (last || 'failed') + (last && last.split(';').filter((x) => x.trim()).every((x) => x.includes('quota') || x.includes('404')) ? ' quota' : '') };
 }
 
-async function tryClaude(img: string): Promise<Result> {
+async function tryClaude(img: string, prompt = PROMPT): Promise<Result> {
   const key = Deno.env.get('ANTHROPIC_API_KEY');
   if (!key) return { err: 'claude: no key' };
   const r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -74,7 +86,7 @@ async function tryClaude(img: string): Promise<Result> {
       max_tokens: 2000,
       messages: [{ role: 'user', content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img } },
-        { type: 'text', text: PROMPT + '\nReply with the JSON object only, no other text.' },
+        { type: 'text', text: prompt + '\nReply with the JSON object only, no other text.' },
       ] }],
     }),
   });
@@ -93,18 +105,27 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const { data: u } = await admin.from('scan_usage').select('count').eq('month', month()).maybeSingle();
     const used = (u && u.count) || 0;
-    if (body && body.usage) return json({ used, limit: LIMIT, providers: { gemini: !!Deno.env.get('GEMINI_API_KEY'), claude: !!Deno.env.get('ANTHROPIC_API_KEY') } });
+    if (body && body.usage) return json({ used, limit: LIMIT, modes: ['multi', 'grade'], providers: { gemini: !!Deno.env.get('GEMINI_API_KEY'), claude: !!Deno.env.get('ANTHROPIC_API_KEY') } });
     if (used >= LIMIT) return json({ error: 'month_limit', used, limit: LIMIT });
     const img = String((body && body.image) || '').replace(/^data:image\/\w+;base64,/, '');
     if (!img || img.length > 4_000_000) return json({ error: 'bad_image' }, 400);
     // body.only = 'claude' eller 'gemini' bruges kun til test
     const order = body.only === 'claude' ? [tryClaude] : body.only === 'gemini' ? [tryGemini] : [tryGemini, tryClaude];
+    // body.mode: 'multi' = alle kort på billedet, 'grade' = vurdering af kortets stand. Hver forespørgsel tæller som én scanning.
+    const mode = body.mode === 'multi' || body.mode === 'grade' ? body.mode : 'card';
+    const lang = ({ da: 'Danish', en: 'English', ja: 'Japanese' } as Record<string, string>)[String(body.lang || 'da')] || 'Danish';
+    const prompt = mode === 'multi' ? PROMPT_MULTI : mode === 'grade' ? PROMPT_GRADE.replace('LANGUAGE', lang) : PROMPT;
     const errs: string[] = [];
     for (const t of order) {
-      const res = await t(img);
-      if (res.card) {
+      const res = await t(img, prompt);
+      // deno-lint-ignore no-explicit-any
+      const out: any = res.card;
+      if (out && (mode !== 'multi' || Array.isArray(out.cards))) {
         const { data: n } = await admin.rpc('bump_scan', { m: month() });
-        return json({ card: res.card, model: res.model, used: n || used + 1, limit: LIMIT });
+        const base = { model: res.model, used: n || used + 1, limit: LIMIT };
+        if (mode === 'multi') return json({ cards: out.cards.slice(0, 12), ...base });
+        if (mode === 'grade') return json({ grade: out.estimate ? out : null, ...base });
+        return json({ card: out, ...base });
       }
       if (res.err) errs.push(res.err);
     }

@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '27';
+const APP_VERSION = '28';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 const CONDS = ['Mint','Near Mint','Let brugt','Brugt','Slidt','Gradet (PSA/BGS/CGC)'];
@@ -50,16 +50,98 @@ const S = {
 };
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const kr = n => Math.round(+n || 0).toLocaleString('da-DK') + ' kr';
-const eur = n => (+n).toLocaleString('da-DK',{minimumFractionDigits:2, maximumFractionDigits:2}) + ' €';
+const kr = n => Math.round(+n || 0).toLocaleString(loc()) + ' kr';
+const eur = n => (+n).toLocaleString(loc(),{minimumFractionDigits:2, maximumFractionDigits:2}) + ' €';
 const usd = n => '$' + (+n).toLocaleString('en-US',{minimumFractionDigits:2, maximumFractionDigits:2});
 const sgn = n => (n >= 0 ? '+' : '−') + kr(Math.abs(n));
 const pct = n => (n >= 0 ? '+' : '−') + Math.abs(n).toFixed(1).replace('.', ',') + ' %';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const isoDay = () => new Date().toISOString().slice(0, 10);
 const initials = n => String(n || '?').trim().split(/[\s._]+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() || '?';
+/* ---------- sprog (dansk, engelsk, japansk) ----------
+   Appen er skrevet på dansk. Når et andet sprog er valgt, oversættes al tekst på skærmen automatisk
+   ud fra ordbogen i i18n.js. Tal i teksten (priser, antal, datoer) bevares. Nyt sprog = ny ordbog + linje i UI_LANGS. */
+const UI_LANGS = [
+  {id:'da', name:'Dansk', flag:'🇩🇰', loc:'da-DK'},
+  {id:'en', name:'English', flag:'🇬🇧', loc:'en-GB'},
+  {id:'ja', name:'日本語', flag:'🇯🇵', loc:'ja-JP'},
+];
+const UI_KEY = 'kortscanner.ui';
+let UI = (() => { let v = ''; try { v = localStorage.getItem(UI_KEY) || ''; } catch(e){} if (UI_LANGS.some(l => l.id === v)) return v; const n = (navigator.language || 'da').slice(0, 2); return n === 'ja' ? 'ja' : n === 'da' || n === 'nb' || n === 'sv' ? 'da' : 'en'; })();
+const uiLang = () => UI_LANGS.find(l => l.id === UI) || UI_LANGS[0];
+const loc = () => uiLang().loc;
+const DICT = () => (window.I18N && window.I18N[UI]) || null;
+const NUM_RE = /[-−+]?\d[\d.,:\/]*/g;
+const MISS = window.__i18nMiss = new Set(); // tekster uden oversættelse (bruges til at finde manglende ord)
+// oversæt én tekst; tal erstattes af {0}, {1} … så "Du har 3 stk." finder "Du har {0} stk."
+function tr(text){
+  const d = DICT(); if (!d || !text) return text;
+  const m = String(text).match(/^(\s*)([\s\S]*?)(\s*)$/); const core = m[2]; if (!core || !/[A-Za-zÆØÅæøå]/.test(core)) return text;
+  if (d[core] != null) return m[1] + d[core] + m[3];
+  const nums = []; const key = core.replace(NUM_RE, x => '{' + (nums.push(x) - 1) + '}');
+  const put = v => v.replace(/\{(\d+)\}/g, (_, i) => nums[+i] ?? '');
+  if (nums.length && d[key] != null) return m[1] + put(d[key]) + m[3];
+  // tekster med et navn i, f.eks. "Hej kristian" → nøglen "Hej {s}"
+  for (const [re, v, order] of wild(d)){ const w = key.match(re); if (w){ const map = {}; order.forEach((t, i) => map[t] = w[i + 1]); return m[1] + put(v.replace(/\{(s|\d+)\}/g, (_, t) => map[t] ?? '')) + m[3]; } }
+  // flere sætninger i én tekst: oversæt hver sætning for sig
+  const parts = core.split(/(?<=[.!?])\s+(?=[A-ZÆØÅ"])/);
+  if (parts.length > 1){ const out = parts.map(p => tr(p)); if (out.some((o, i) => o !== parts[i])){ return m[1] + out.join(UI === 'ja' ? '' : ' ') + m[3]; } }
+  if (core.length < 400) MISS.add(nums.length ? key : core);
+  return text;
+}
+let WILD = null, WILD_FOR = '';
+// nøgler med {s} (et navn eller en tekst) laves om til mønstre én gang pr. sprog
+function wild(d){
+  if (WILD && WILD_FOR === UI) return WILD;
+  WILD_FOR = UI;
+  WILD = Object.keys(d).filter(k => k.includes('{s}')).map(k => {
+    const order = []; // rækkefølgen af {s} og {0}, {1} … i nøglen
+    const src = k.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{(s|\d+)\}/g, (_, t) => { order.push(t); return t === 's' ? '(.+?)' : '(\\{\\d+\\})'; });
+    return [new RegExp('^' + src + '$'), d[k], order];
+  });
+  return WILD;
+}
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE']);
+function trNode(root){
+  if (UI === 'da' || !DICT()) return;
+  if (root.nodeType === 3){ const p = root.parentElement; if (p && !SKIP_TAGS.has(p.tagName) && !p.closest('.notr')){ const t = tr(root.nodeValue); if (t !== root.nodeValue) root.nodeValue = t; } return; }
+  if (root.nodeType !== 1 || SKIP_TAGS.has(root.tagName) || root.closest && root.closest('.notr')) return;
+  const els = [root, ...root.querySelectorAll('[placeholder],[aria-label],[title],[alt]')];
+  for (const el of els) for (const a of ['placeholder', 'aria-label', 'title', 'alt']){ const v = el.getAttribute && el.getAttribute(a); if (v){ const t = tr(v); if (t !== v) el.setAttribute(a, t); } }
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n;
+  while ((n = w.nextNode())){ const p = n.parentElement; if (!p || SKIP_TAGS.has(p.tagName) || p.closest('.notr')) continue; const t = tr(n.nodeValue); if (t !== n.nodeValue) n.nodeValue = t; }
+}
+let trObs = null;
+function startTranslator(){
+  document.documentElement.lang = UI;
+  trNode(document.body);
+  if (trObs) return;
+  trObs = new MutationObserver(list => { if (UI === 'da') return; for (const m of list){ if (m.type === 'characterData') trNode(m.target); else if (m.type === 'attributes') trNode(m.target); else m.addedNodes.forEach(trNode); } });
+  trObs.observe(document.body, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['placeholder', 'aria-label', 'title', 'alt']});
+}
+function setUiLang(id){
+  if (!UI_LANGS.some(l => l.id === id)) return;
+  const was = UI; UI = id; try { localStorage.setItem(UI_KEY, id); } catch(e){}
+  closeLangMenu(); updateLangBtn();
+  if (was !== 'da' && id !== was){ location.reload(); return; } // tilbage fra et oversat sprog: genindlæs, så teksterne er friske
+  startTranslator();
+  if (typeof user !== 'undefined' && user) render(); else trNode(document.body);
+}
+function updateLangBtn(){ const b = document.getElementById('langBtn'); if (b){ b.innerHTML = `<span class="flag" aria-hidden="true">${uiLang().flag}</span>`; b.setAttribute('aria-label', 'Sprog: ' + uiLang().name); } }
+function openLangMenu(){
+  closeLangMenu();
+  const m = document.createElement('div'); m.id = 'langMenu'; m.className = 'langmenu notr'; m.setAttribute('role', 'menu');
+  m.innerHTML = UI_LANGS.map(l => `<button role="menuitemradio" aria-checked="${l.id === UI}" data-lang="${l.id}"><span class="flag" aria-hidden="true">${l.flag}</span>${l.name}${l.id === UI ? '<span class="ok" aria-hidden="true">✓</span>' : ''}</button>`).join('');
+  document.body.appendChild(m);
+  m.querySelectorAll('[data-lang]').forEach(b => b.onclick = ev => { ev.stopPropagation(); setUiLang(b.dataset.lang); });
+  setTimeout(() => document.addEventListener('click', closeLangMenu, {once:true}), 0);
+}
+function closeLangMenu(){ const m = document.getElementById('langMenu'); if (m) m.remove(); }
+document.addEventListener('DOMContentLoaded', () => {});
+(function initLang(){ const b = document.getElementById('langBtn'); if (b){ b.onclick = ev => { ev.stopPropagation(); document.getElementById('langMenu') ? closeLangMenu() : openLangMenu(); }; } updateLangBtn(); startTranslator(); })();
+
 let toastT;
-function toast(m){ const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3400); }
+function toast(m){ const t = $('#toast'); t.textContent = tr(m); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3400); }
 
 /* ---------- storage + sky (Supabase) ---------- */
 const SUPA_URL = 'https://yxqwgfgpszquvbqauiup.supabase.co';
@@ -346,7 +428,7 @@ function marketLinks(name, number){
   const q = encodeURIComponent([name, number].filter(Boolean).join(' '));
   return `<div class="row wrapr"><a class="btn ghost" href="https://www.cardmarket.com/en/Pokemon/Products/Search?searchString=${q}" target="_blank" rel="noopener">Cardmarket</a><a class="btn ghost" href="https://www.tcgplayer.com/search/pokemon/product?q=${q}" target="_blank" rel="noopener">TCGplayer</a><a class="btn ghost" href="https://www.ebay.com/sch/i.html?_nkw=${q}" target="_blank" rel="noopener">eBay</a></div>`;
 }
-function pUpd(card){ const p = card.pricing || {}; const u = (p.cardmarket && p.cardmarket.updated) || (p.tcgplayer && p.tcgplayer.updated); try { return u ? new Date(u).toLocaleDateString('da-DK') : ''; } catch(e){ return ''; } }
+function pUpd(card){ const p = card.pricing || {}; const u = (p.cardmarket && p.cardmarket.updated) || (p.tcgplayer && p.tcgplayer.updated); try { return u ? new Date(u).toLocaleDateString(loc()) : ''; } catch(e){ return ''; } }
 function priceBox(card){
   const p = prices(card);
   if (!p.rows.length) return `<div class="box col"><h3>Markedspris</h3><p class="small mut" style="margin:0">Ingen prisdata for dette kort${card && card._lang === 'ja' ? ' (japanske kort har sjældent priser her – sæt en egen værdi)' : ''}.</p>${marketLinks(card.name, card.localId)}</div>`;
@@ -377,7 +459,7 @@ function historyBox(e){
   const first = hist[0], chAll = first && now ? (now - first[1]) / first[1] * 100 : null;
   return `<div class="box col" style="gap:8px"><h3>Prisudvikling</h3>
   ${pts.length >= 2 ? sparkline(pts) : '<p class="small mut" style="margin:0">Der er ikke nok prisdata endnu. Appen gemmer prisen én gang om dagen.</p>'}
-  <div class="row wrapr small" style="gap:16px">${ch30 != null ? `<span>30 dage: <b class="${ch30 >= 0 ? 'up' : 'down'}">${pct(ch30)}</b></span>` : ''}${chAll != null && hist.length > 1 ? `<span>Siden ${esc(new Date(first[0]).toLocaleDateString('da-DK'))}: <b class="${chAll >= 0 ? 'up' : 'down'}">${pct(chAll)}</b></span>` : ''}</div>
+  <div class="row wrapr small" style="gap:16px">${ch30 != null ? `<span>30 dage: <b class="${ch30 >= 0 ? 'up' : 'down'}">${pct(ch30)}</b></span>` : ''}${chAll != null && hist.length > 1 ? `<span>Siden ${esc(new Date(first[0]).toLocaleDateString(loc()))}: <b class="${chAll >= 0 ? 'up' : 'down'}">${pct(chAll)}</b></span>` : ''}</div>
   ${note ? `<span class="tiny mut">${esc(note)}</span>` : ''}</div>`;
 }
 
@@ -395,7 +477,7 @@ function gradedBox(name, number, mine, tid){
   const note = !tid ? 'Kortet findes ikke i den amerikanske prisdatabase (typisk japanske kort og kort fra Pocket).'
     : !user ? 'Log ind for at se gradede priser.'
     : gLimited && !d ? 'Dagens kvote på gradede priser er brugt op – prøv igen i morgen.'
-    : d ? `Medianpris af solgte kort på eBay m.fl.${d.u ? ', opdateret ' + esc(new Date(d.u).toLocaleDateString('da-DK')) : ''}. Dollar omregnet med ${USD_DKK.toFixed(2).replace('.', ',')}.` : '';
+    : d ? `Medianpris af solgte kort på eBay m.fl.${d.u ? ', opdateret ' + esc(new Date(d.u).toLocaleDateString(loc())) : ''}. Dollar omregnet med ${USD_DKK.toFixed(2).replace('.', ',')}.` : '';
   return `<div class="box col" style="gap:6px"><h3>Gradede priser</h3>
   <p class="small mut" style="margin:0">Hvad kortet sælges for, når det er gradet (PSA, BGS, CGC).</p>
   <div>${keys.map(row).join('')}</div>
@@ -865,7 +947,7 @@ function vNoter(){
   return `<div class="col">${back()}<h1>Beskeder</h1>
   ${pend.map(r => `<button class="li" data-act="openR" data-v="${esc(r.id)}" style="border:2px solid var(--acc)"><div class="grow"><div class="b">${esc(pname(r.seller))} har registreret et salg til dig</div><div class="tiny mut">${esc(r.data.name)} · ${kr(r.data.total)} · tryk for at bekræfte</div></div></button>`).join('')}
   ${inc.map(f => `<button class="li" data-act="tab" data-v="venner"><div class="grow"><div class="b">${esc(pname(f.requester))} vil være venner</div><div class="tiny mut">${esc(puser(f.requester))} · tryk for at svare</div></div></button>`).join('')}
-  ${notes.map(n => `<button class="li" data-act="${n.entry ? 'openEntry' : 'noop'}" data-v="${esc(n.entry || '')}" style="${n.read ? '' : 'border:1px solid var(--acc)'}"><div class="grow"><div class="b">${esc(n.text)}</div><div class="tiny mut">${esc(new Date(n.t).toLocaleString('da-DK'))}</div></div></button>`).join('')}
+  ${notes.map(n => `<button class="li" data-act="${n.entry ? 'openEntry' : 'noop'}" data-v="${esc(n.entry || '')}" style="${n.read ? '' : 'border:1px solid var(--acc)'}"><div class="grow"><div class="b">${esc(n.text)}</div><div class="tiny mut">${esc(new Date(n.t).toLocaleString(loc()))}</div></div></button>`).join('')}
   ${empty ? '<div class="box"><p class="mut" style="margin:0">Ingen beskeder. Her kommer prisalarmer, venneanmodninger og køb, du skal bekræfte.</p></div>' : ''}
   ${notes.length ? '<button class="btn text" data-act="clearNotes">Ryd prisbeskeder</button>' : ''}</div>`;
 }
@@ -939,7 +1021,7 @@ function vHome(){
   if (H.mode === 'up') pop = pop.filter(c => chg(c) != null).sort((a, b) => chg(b) - chg(a));
   else if (H.mode === 'down') pop = pop.filter(c => chg(c) != null).sort((a, b) => chg(a) - chg(b));
   else pop.sort((a, b) => (hPrice(b) || 0) - (hPrice(a) || 0));
-  const fmtDate = s => { try { return new Date(s).toLocaleDateString('da-DK', {day:'numeric', month:'short', year:'numeric'}); } catch(e){ return s; } };
+  const fmtDate = s => { try { return new Date(s).toLocaleDateString(loc(), {day:'numeric', month:'short', year:'numeric'}); } catch(e){ return s; } };
   return `<div class="col">
   <h1 style="font-size:24px">Hej${p.display_name || p.username ? ' ' + esc(p.display_name || p.username) : ''}</h1>
   <button class="box col" data-act="tab" data-v="samling" style="gap:4px;border:0;text-align:left;color:var(--ink);width:100%">
@@ -964,7 +1046,7 @@ function vHome(){
   ${movers.length && F.mine !== false ? `<section class="col" style="gap:8px"><h2>Dine kort, der bevæger sig</h2>${movers.map(m => `<button class="li" data-act="openEntry" data-v="${esc(m.e.id)}">${artEl(m.e.image, m.e.name)}<div class="grow"><div class="b">${esc(m.e.name)}</div><div class="tiny mut">${esc(m.e.setName)} · ${kr(unitValue(m.e))}</div></div><b class="nw ${m.ch >= 0 ? 'up' : 'down'}">${pct(m.ch)}</b></button>`).join('')}</section>` : ''}
   <section class="col" style="gap:8px"><h2>Populære sæt</h2>
     <div class="grid2">${d.popSets.map(s => `<button class="li" data-act="openSet" data-v="${esc(s.id)}" data-l="en" style="flex-direction:column;align-items:flex-start;gap:2px"><b>${esc(s.name)}</b><span class="tiny mut">${esc(s.official || '?')} kort${s.total > s.official ? ' + ' + (s.total - s.official) + ' ekstra' : ''}</span></button>`).join('')}</div></section>
-  <p class="tiny mut" style="margin:0">Opdateret ${esc(new Date(d.t).toLocaleString('da-DK', {hour:'2-digit', minute:'2-digit', day:'numeric', month:'short'}))} · <button class="btn text tiny" data-act="homeReload" style="min-height:32px;padding:0">Opdater nu</button></p>` : ''}
+  <p class="tiny mut" style="margin:0">Opdateret ${esc(new Date(d.t).toLocaleString(loc(), {hour:'2-digit', minute:'2-digit', day:'numeric', month:'short'}))} · <button class="btn text tiny" data-act="homeReload" style="min-height:32px;padding:0">Opdater nu</button></p>` : ''}
   </div>`;
 }
 
@@ -1151,7 +1233,7 @@ async function loadScanUsage(){
   if (!sb || !user) return;
   try { const res = await sb.functions.invoke('scan', {body:{usage:true}}); const d = res && res.data; if (d && d.limit){ S.scanUsage = {used:d.used, limit:d.limit}; if (S.tab === 'scan' && !S.view) render(); } } catch(e){}
 }
-const usageLine = () => { const u = S.scanUsage; if (!u) return ''; const left = Math.max(0, u.limit - u.used); return `<span class="tiny mut" style="text-align:center">AI-scanninger denne måned: ${u.used.toLocaleString('da-DK')} af ${u.limit.toLocaleString('da-DK')} brugt${left ? '' : ' – resten af måneden bruges den simple tekstlæser'}</span>`; };
+const usageLine = () => { const u = S.scanUsage; if (!u) return ''; const left = Math.max(0, u.limit - u.used); return `<span class="tiny mut" style="text-align:center">AI-scanninger denne måned: ${u.used.toLocaleString(loc())} af ${u.limit.toLocaleString(loc())} brugt${left ? '' : ' – resten af måneden bruges den simple tekstlæser'}</span>`; };
 async function aiScan(canvas){
   if (!sb || !user) return {err:'login'};
   const k = Math.min(1, 1600 / Math.max(canvas.width, canvas.height)), c = document.createElement('canvas');
@@ -1470,7 +1552,7 @@ function addCard(){
 async function doSell(){
   const sl = S.sell, e = entry(sl.id); const unit = +sl.price || 0; if (!e || !unit || !sl.got) return;
   const d = new Date(), code = Math.random().toString(36).slice(2, 6).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
-  const base = {no:'KS-' + d.toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(), code, date:d.toLocaleDateString('da-DK'),
+  const base = {no:'KS-' + d.toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(), code, date:d.toLocaleDateString(loc()),
     name:e.name, cardId:e.cardId, api:e.api || 'en', setId:e.setId, setName:e.setName, localId:e.localId, official:e.official, rarity:e.rarity, variant:e.variant, image:e.image, cond:e.cond, qty:sl.qty, unit, total:unit * sl.qty, method:sl.method};
   if (sl.mode === 'app'){
     if (!sl.buyer) return;

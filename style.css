@@ -103,3 +103,7 @@ section h2{font-size:19px}
 .langmenu button[aria-checked=true]{background:var(--card2)}
 .langmenu .flag{font-size:22px}.langmenu .ok{margin-left:auto;color:var(--acc)}
 html[lang=ja] .tabs button{font-size:11px;white-space:nowrap;letter-spacing:-.2px}
+.langbtn{width:auto;min-width:44px;padding:0 10px;gap:4px;grid-auto-flow:column}
+.langbtn .cur{font-size:14px;font-weight:700;color:var(--mut)}
+.langmenu .mh{font-size:12px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.5px;padding:8px 12px 2px}
+.langmenu .sym{width:22px;text-align:center;font-weight:800;font-size:18px}

@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '28';
+const APP_VERSION = '29';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 const CONDS = ['Mint','Near Mint','Let brugt','Brugt','Slidt','Gradet (PSA/BGS/CGC)'];
@@ -17,7 +17,10 @@ const GRADE_OPTS = [['raw','Ikke gradet'],['psa10','PSA 10'],['psa9','PSA 9'],['
 const gradeLabel = k => (GRADE_OPTS.find(o => o[0] === k) || [k, String(k).toUpperCase().replace(/(\D+)(\d)/, '$1 $2').replace('_', '.')])[1];
 const gradeKey = g => g && g.co ? (g.co + g.g).toLowerCase().replace('.', '_') : null;
 const SERIES = [['all','Alle serier'],['me','Mega Evolution'],['sv','Scarlet & Violet'],['swsh','Sword & Shield'],['sm','Sun & Moon'],['xy','XY'],['old','Ældre']];
-const PRICE_BANDS = [['all','Alle priser',0,Infinity],['u100','Under 100 kr',0,100],['m500','100–500 kr',100,500],['m2000','500–2.000 kr',500,2000],['o2000','Over 2.000 kr',2000,Infinity]];
+// prisfiltre i den valgte valuta (grænserne passer til valutaen)
+const BAND_LIMITS = {DKK:[100, 500, 2000], EUR:[15, 75, 300], USD:[15, 75, 300]};
+const PRICE_BANDS_FN = () => { const [a, b, c] = BAND_LIMITS[CUR] || BAND_LIMITS.DKK, f = x => CUR === 'DKK' ? x.toLocaleString(loc()) + ' kr' : curSym() + x.toLocaleString(loc());
+  return [['all','Alle priser',0,Infinity],['u100','Under ' + f(a),0,a],['m500',(CUR === 'DKK' ? a.toLocaleString(loc()) : curSym() + a) + '–' + f(b),a,b],['m2000',(CUR === 'DKK' ? b.toLocaleString(loc()) : curSym() + b) + '–' + f(c),b,c],['o2000','Over ' + f(c),c,Infinity]]; };
 const COLORS = ['#FFCB3D','#FF7A59','#3DD68C','#5AA9FF','#B28DFF','#FF6FB5','#2EC4B6','#C0C6D0'];
 const STORE_KEY = 'kortscanner.v1';
 // Korttyper (spil). Nye spil tilføjes her – sæt ready:true, når appen kan finde kort og priser til det.
@@ -50,10 +53,26 @@ const S = {
 };
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const kr = n => Math.round(+n || 0).toLocaleString(loc()) + ' kr';
+// Valuta: alle beløb gemmes i danske kroner og regnes om, når de vises. Valutaen vælges i menuen øverst (uafhængigt af sproget).
+const CURS = [
+  {id:'DKK', name:'Danske kroner', sym:'kr'},
+  {id:'EUR', name:'Euro', sym:'€'},
+  {id:'USD', name:'US dollar', sym:'$'},
+];
+const CUR_KEY = 'kortscanner.cur';
+let CUR = (() => { let v = ''; try { v = localStorage.getItem(CUR_KEY) || ''; } catch(e){} return CURS.some(c => c.id === v) ? v : 'DKK'; })();
+const curInfo = () => CURS.find(c => c.id === CUR) || CURS[0];
+const curSym = () => curInfo().sym;
+const curRate = () => CUR === 'EUR' ? EUR_DKK : CUR === 'USD' ? USD_DKK : 1; // kroner pr. 1 enhed
+const toCur = dkk => (+dkk || 0) / curRate();
+const fromCur = v => Math.round((+v || 0) * curRate());
+const krDK = n => Math.round(+n || 0).toLocaleString(loc()) + ' kr'; // altid kroner (kvitteringer)
+const kr = n => { if (CUR === 'DKK') return krDK(n); const v = toCur(n), a = Math.abs(v); return curSym() + v.toLocaleString(loc(), {minimumFractionDigits:a < 100 && a > 0 ? 2 : 0, maximumFractionDigits:a < 100 ? 2 : 0}); };
+const curIn = dkk => (+dkk > 0 ? Math.round(toCur(dkk) * 100) / 100 : ''); // beløb i et inputfelt
 const eur = n => (+n).toLocaleString(loc(),{minimumFractionDigits:2, maximumFractionDigits:2}) + ' €';
 const usd = n => '$' + (+n).toLocaleString('en-US',{minimumFractionDigits:2, maximumFractionDigits:2});
 const sgn = n => (n >= 0 ? '+' : '−') + kr(Math.abs(n));
+const sgnDK = n => (n >= 0 ? '+' : '−') + krDK(Math.abs(n));
 const pct = n => (n >= 0 ? '+' : '−') + Math.abs(n).toFixed(1).replace('.', ',') + ' %';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const isoDay = () => new Date().toISOString().slice(0, 10);
@@ -127,13 +146,23 @@ function setUiLang(id){
   startTranslator();
   if (typeof user !== 'undefined' && user) render(); else trNode(document.body);
 }
-function updateLangBtn(){ const b = document.getElementById('langBtn'); if (b){ b.innerHTML = `<span class="flag" aria-hidden="true">${uiLang().flag}</span>`; b.setAttribute('aria-label', 'Sprog: ' + uiLang().name); } }
+function updateLangBtn(){ const b = document.getElementById('langBtn'); if (b){ const c = typeof curSym === 'function' ? curSym() : 'kr'; b.innerHTML = `<span class="flag" aria-hidden="true">${uiLang().flag}</span><span class="cur" aria-hidden="true">${c}</span>`; b.setAttribute('aria-label', 'Sprog og valuta: ' + uiLang().name + ', ' + (typeof curInfo === 'function' ? curInfo().name : '')); } }
+function setCur(id){
+  if (!CURS.some(c => c.id === id)) return;
+  CUR = id; try { localStorage.setItem(CUR_KEY, id); } catch(e){}
+  closeLangMenu(); updateLangBtn();
+  if (typeof user !== 'undefined' && user) render();
+}
 function openLangMenu(){
   closeLangMenu();
   const m = document.createElement('div'); m.id = 'langMenu'; m.className = 'langmenu notr'; m.setAttribute('role', 'menu');
-  m.innerHTML = UI_LANGS.map(l => `<button role="menuitemradio" aria-checked="${l.id === UI}" data-lang="${l.id}"><span class="flag" aria-hidden="true">${l.flag}</span>${l.name}${l.id === UI ? '<span class="ok" aria-hidden="true">✓</span>' : ''}</button>`).join('');
+  const T = {da:['Sprog', 'Valuta'], en:['Language', 'Currency'], ja:['言語', '通貨']}[UI] || ['Sprog', 'Valuta'];
+  const CN = {da:{DKK:'Danske kroner', EUR:'Euro', USD:'US dollar'}, en:{DKK:'Danish kroner', EUR:'Euro', USD:'US dollar'}, ja:{DKK:'デンマーク・クローネ', EUR:'ユーロ', USD:'米ドル'}}[UI];
+  m.innerHTML = `<div class="mh">${T[0]}</div>` + UI_LANGS.map(l => `<button role="menuitemradio" aria-checked="${l.id === UI}" data-lang="${l.id}"><span class="flag" aria-hidden="true">${l.flag}</span>${l.name}${l.id === UI ? '<span class="ok" aria-hidden="true">✓</span>' : ''}</button>`).join('')
+    + `<div class="mh">${T[1]}</div>` + CURS.map(c => `<button role="menuitemradio" aria-checked="${c.id === CUR}" data-cur="${c.id}"><span class="sym" aria-hidden="true">${c.sym}</span>${(CN && CN[c.id]) || c.name}${c.id === CUR ? '<span class="ok" aria-hidden="true">✓</span>' : ''}</button>`).join('');
   document.body.appendChild(m);
   m.querySelectorAll('[data-lang]').forEach(b => b.onclick = ev => { ev.stopPropagation(); setUiLang(b.dataset.lang); });
+  m.querySelectorAll('[data-cur]').forEach(b => b.onclick = ev => { ev.stopPropagation(); setCur(b.dataset.cur); });
   setTimeout(() => document.addEventListener('click', closeLangMenu, {once:true}), 0);
 }
 function closeLangMenu(){ const m = document.getElementById('langMenu'); if (m) m.remove(); }
@@ -231,8 +260,8 @@ async function getSet(id, lang){
 const img = (base, q) => base ? esc(base + '/' + (q || 'low') + '.webp') : '';
 const setOf = id => String(id).slice(0, String(id).lastIndexOf('-'));
 function serieOf(id){ const x = String(id).slice(0, String(id).lastIndexOf('-')).toLowerCase(); if (/^me/.test(x)) return 'me'; if (/^sv/.test(x)) return 'sv'; if (/^swsh|^s\d/.test(x)) return 'swsh'; if (/^sm/.test(x)) return 'sm'; if (/^xy/.test(x)) return 'xy'; return 'old'; }
-const band = k => PRICE_BANDS.find(b => b[0] === k) || PRICE_BANDS[0];
-const inBand = (kr, k) => { const b = band(k); return k === 'all' || (kr > 0 && kr >= b[2] && kr < b[3]); };
+const band = k => PRICE_BANDS_FN().find(b => b[0] === k) || PRICE_BANDS_FN()[0];
+const inBand = (dkk, k) => { const b = band(k), v = toCur(dkk); return k === 'all' || (dkk > 0 && v >= b[2] && v < b[3]); };
 const gradeText = g => g && g.co ? g.co + ' ' + g.g : '';
 const isPocket = id => /^(A\d+[a-z]?|B\d+[a-z]?|P-[AB])-/i.test(String(id));
 
@@ -496,7 +525,7 @@ function filterSheet(){
   <div class="row between"><h2>Filter</h2><button class="btn text" data-act="resetFilter" data-v="${w}">Nulstil</button></div>
   <div class="col" style="gap:6px"><span class="small b mut">Serie</span>${pillGroup(w, 'serie', SERIES, f.serie)}</div>
   <div class="col" style="gap:6px"><span class="small b mut">Vis priser for</span>${pillGroup(w, 'grade', GRADE_OPTS, f.grade || 'raw')}${f.grade && f.grade !== 'raw' ? `<span class="tiny mut">Priserne viser hvad ${esc(gradeLabel(f.grade))}-kort er solgt for.${user ? '' : ' Log ind for at se gradede priser.'}</span>` : ''}</div>
-  <div class="col" style="gap:6px"><span class="small b mut">Pris pr. stk.${f.grade && f.grade !== 'raw' ? ' (' + esc(gradeLabel(f.grade)) + ')' : ''}</span>${pillGroup(w, 'price', PRICE_BANDS.map(b => [b[0], b[1]]), f.price)}</div>
+  <div class="col" style="gap:6px"><span class="small b mut">Pris pr. stk.${f.grade && f.grade !== 'raw' ? ' (' + esc(gradeLabel(f.grade)) + ')' : ''}</span>${pillGroup(w, 'price', PRICE_BANDS_FN().map(b => [b[0], b[1]]), f.price)}</div>
   ${w === 'search' ? `<label class="f">Sjældenhed<select class="i" data-f="sfRarity"><option value="">Alle sjældenheder</option>${rar.map(r => `<option${f.rarity === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select></label>
   <div class="col" style="gap:6px"><span class="small b mut">Sortér</span>${pillGroup(w, 'sort', [['rel','Relevans'],['priceDesc','Dyreste først'],['priceAsc','Billigste først'],['new','Nyeste sæt']], f.sort)}</div>
   ${f.price !== 'all' || f.sort.startsWith('price') || (f.grade && f.grade !== 'raw') ? `<span class="tiny mut">Priser hentes for de første ${f.grade && f.grade !== 'raw' ? 24 : 48} resultater.</span>` : ''}` :
@@ -635,7 +664,7 @@ function vCard(){
   <div class="grid2"><label class="f">Stand<select class="i" id="aCond">${opts(CONDS, 'Near Mint')}</select></label>
   <label class="f">Udgave<select class="i" id="aVar">${(vars.length ? vars : ['normal']).map(k => `<option value="${k}">${VARIANTS[k]}</option>`).join('')}</select></label></div>
   <div class="grid2"><label class="f">Sprog<select class="i" id="aLang">${opts(LANGS, lang === 'ja' ? 'Japansk' : 'Engelsk')}</select></label>
-  <label class="f">Købspris pr. stk. (kr)<input class="i" id="aBuy" type="number" min="0" inputmode="numeric" placeholder="${p.cm != null ? Math.round(p.cm * EUR_DKK) : ''}"></label></div>
+  <label class="f">Købspris pr. stk. (${curSym()})<input class="i" id="aBuy" type="number" min="0" step="any" inputmode="decimal" placeholder="${p.cm != null ? curIn(p.cm * EUR_DKK) : ''}"></label></div>
   <button class="btn full" data-act="add">Tilføj kortet</button></div></div>`;
 }
 
@@ -652,19 +681,19 @@ function vEntry(){
   <div class="kpis"><div class="kpi"><span class="tiny mut">Betalt</span><b>${kr((+e.buy || 0) * (+e.qty || 1))}</b></div><div class="kpi"><span class="tiny mut">Værdi</span><b>${kr(value(e))}</b></div><div class="kpi"><span class="tiny mut">Gevinst</span><b class="${g >= 0 ? 'up' : 'down'}">${sgn(g)}</b></div></div>
   ${historyBox(e)}
   <div class="box col"><h3>Prisalarm</h3><p class="small mut" style="margin:0">Få besked i appen, når værdien pr. stk. kommer under eller over din grænse. Prisen tjekkes, når du åbner appen.</p>
-  <div class="grid2"><label class="f">Under (kr)<input class="i" type="number" min="0" inputmode="numeric" data-a="below" value="${esc(a.below || '')}" placeholder="–"></label><label class="f">Over (kr)<input class="i" type="number" min="0" inputmode="numeric" data-a="above" value="${esc(a.above || '')}" placeholder="–"></label></div>
+  <div class="grid2"><label class="f">Under (${curSym()})<input class="i" type="number" min="0" step="any" inputmode="decimal" data-a="below" value="${esc(curIn(a.below))}" placeholder="–"></label><label class="f">Over (${curSym()})<input class="i" type="number" min="0" step="any" inputmode="decimal" data-a="above" value="${esc(curIn(a.above))}" placeholder="–"></label></div>
   ${a.below || a.above ? `<span class="tiny mut">Nu: ${kr(unitValue(e))} pr. stk.</span>` : ''}</div>
   ${c ? priceBox(c) : spinner('Henter priser …')}
   ${gradedBox(e.name, e.localId, e.grade, e.tcg || (c && tcgId(c)))}
   <div class="box col"><h3>Dit eksemplar</h3>
   <div class="pills" role="group" aria-label="Samling">${Object.keys(COLLS).map(k => `<button class="pill" data-act="move" data-v="${k}" aria-pressed="${e.coll === k}">${COLLS[k]}</button>`).join('')}</div>
   <div class="grid2"><label class="f">Antal<input class="i" type="number" min="1" inputmode="numeric" data-e="qty" value="${esc(e.qty || 1)}"></label>
-  <label class="f">Købspris pr. stk.<input class="i" type="number" min="0" inputmode="numeric" data-e="buy" value="${esc(e.buy || '')}"></label></div>
+  <label class="f">Købspris pr. stk. (${curSym()})<input class="i" type="number" min="0" step="any" inputmode="decimal" data-e="buy" value="${esc(curIn(e.buy))}"></label></div>
   <div class="grid2"><label class="f">Gradering<select class="i" data-gr="co"><option value="">Ikke gradet</option>${GRADERS.map(g => `<option${e.grade && e.grade.co === g ? ' selected' : ''}>${g}</option>`).join('')}</select></label>
   <label class="f">Karakter<select class="i" data-gr="g" ${e.grade ? '' : 'disabled'}>${GRADES.map(g => `<option${e.grade && e.grade.g === g ? ' selected' : ''}>${g}</option>`).join('')}</select></label></div>
   <div class="grid2"><label class="f">Stand<select class="i" data-e="cond">${opts(CONDS, e.cond)}</select></label>
   <label class="f">Sprog<select class="i" data-e="lang">${opts(LANGS, e.lang)}</select></label></div>
-  <label class="f">Egen værdi pr. stk. (kr) – overstyrer markedsprisen<input class="i" type="number" min="0" inputmode="numeric" data-e="manual" value="${esc(e.manual || '')}" placeholder="Tom = brug Cardmarket"></label>
+  <label class="f">Egen værdi pr. stk. (${curSym()}) – overstyrer markedsprisen<input class="i" type="number" min="0" step="any" inputmode="decimal" data-e="manual" value="${esc(curIn(e.manual))}" placeholder="Tom = brug Cardmarket"></label>
   <label class="f">Noter<textarea class="i" rows="3" data-e="note" placeholder="Hvor du købte det, små skader …">${esc(e.note || '')}</textarea></label></div>
   ${e.coll !== 'wish' ? `<button class="btn full" data-act="sell">Sælg kort</button>` : ''}
   <button class="btn danger full" data-act="del">${S.delArm ? 'Tryk igen for at slette' : 'Slet fra samlingen'}</button></div>`;
@@ -739,8 +768,8 @@ function vSell(){
     : `<label class="f">Køberens navn<input class="i" data-s="buyerName" value="${esc(sl.buyerName)}" autocomplete="off"></label><label class="f">Køberens e-mail (til kvitteringen)<input class="i" type="email" data-s="email" value="${esc(sl.email)}" autocomplete="off"></label>`}
   </div>
   <div class="pills">${['Kontant','MobilePay'].map(m => `<button class="pill" data-act="pay" data-v="${m}" aria-pressed="${sl.method === m}">${m}</button>`).join('')}</div>
-  <button class="li" data-act="got" aria-pressed="${sl.got}" style="border:1px solid var(--line)"><span style="width:24px;height:24px;border-radius:6px;border:2px solid ${sl.got ? 'var(--acc)' : 'var(--mut)'};background:${sl.got ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none" aria-hidden="true">${sl.got ? '✓' : ''}</span><b>Jeg har modtaget ${kr(total)} ${sl.method === 'Kontant' ? 'kontant' : 'via MobilePay'}</b></button>
-  <div class="row between"><span class="mut">I alt</span><span class="big" style="font-size:28px">${kr(total)}</span></div>
+  <button class="li" data-act="got" aria-pressed="${sl.got}" style="border:1px solid var(--line)"><span style="width:24px;height:24px;border-radius:6px;border:2px solid ${sl.got ? 'var(--acc)' : 'var(--mut)'};background:${sl.got ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none" aria-hidden="true">${sl.got ? '✓' : ''}</span><b>Jeg har modtaget ${krDK(total)} ${sl.method === 'Kontant' ? 'kontant' : 'via MobilePay'}</b></button>
+  <div class="row between"><span class="mut">I alt</span><span class="big" style="font-size:28px">${krDK(total)}</span></div>
   <button class="btn full" data-act="doSell" ${ok ? '' : 'disabled'}>Registrér salg og lav kvittering</button>
   ${hint ? `<p class="small mut" style="text-align:center;margin:0">${esc(hint)}</p>` : ''}</div>`;
 }
@@ -749,13 +778,13 @@ function hitsHtml(){
   return h.length ? h.map(p => `<button class="li" data-act="pickBuyer" data-v="${esc(p.id)}">${avatar(p, 32)}<span class="b">${esc(p.display_name || p.username)}</span><span class="tiny mut">@${esc(p.username)}</span></button>`).join('') : (S.sell && S.sell.q.length >= 2 ? '<span class="small mut">Ingen bruger med det navn.</span>' : '');
 }
 function receiptText(r){
-  return ['Kvittering ' + r.no, 'Dato: ' + r.date, 'Sælger: ' + (r.sellerName || '-'), 'Køber: ' + (r.buyerName || '-'), '', r.qty + ' × ' + r.name, '   ' + [r.setName, r.localId, r.cond].filter(Boolean).join(' · '), '   ' + r.qty + ' × ' + kr(r.unit), '', 'I alt: ' + kr(r.total), 'Betalt med: ' + r.method, 'Privat salg, ingen moms.', 'Kontrolkode: ' + r.code].join('\n');
+  return ['Kvittering ' + r.no, 'Dato: ' + r.date, 'Sælger: ' + (r.sellerName || '-'), 'Køber: ' + (r.buyerName || '-'), '', r.qty + ' × ' + r.name, '   ' + [r.setName, r.localId, r.cond].filter(Boolean).join(' · '), '   ' + r.qty + ' × ' + krDK(r.unit), '', 'I alt: ' + krDK(r.total), 'Betalt med: ' + r.method, 'Privat salg, ingen moms.', 'Kontrolkode: ' + r.code].join('\n');
 }
 function paper(r, extra){
   return `<div class="box col" style="background:#fff;color:#15171C;gap:8px"><div class="row between"><b style="font:700 20px 'Space Grotesk',sans-serif">Kvittering</b><span style="color:#5C626C">${esc(r.no)}</span></div>
   <div style="color:#5C626C;font-size:14px">Dato: ${esc(r.date)}<br>Sælger: <b style="color:#15171C">${esc(r.sellerName || '-')}</b><br>Køber: <b style="color:#15171C">${esc(r.buyerName || '-')}</b>${r.email ? ' · ' + esc(r.email) : ''}</div>
-  <div class="row between" style="border-top:1px dashed #C9C4B8;border-bottom:1px dashed #C9C4B8;padding:10px 0;align-items:flex-start;gap:10px">${r.image ? `<img src="${img(r.image,'low')}" alt="" style="width:48px;border-radius:4px">` : ''}<div class="grow"><b>${esc(r.qty)} × ${esc(r.name)}</b><br><span style="color:#5C626C;font-size:14px">${esc([r.setName, r.localId, r.cond].filter(Boolean).join(' · '))}</span><br><span style="color:#5C626C;font-size:14px">${esc(r.qty)} × ${kr(r.unit)}</span></div><b class="nw">${kr(r.total)}</b></div>
-  <div class="row between b"><span>I alt</span><span>${kr(r.total)}</span></div>
+  <div class="row between" style="border-top:1px dashed #C9C4B8;border-bottom:1px dashed #C9C4B8;padding:10px 0;align-items:flex-start;gap:10px">${r.image ? `<img src="${img(r.image,'low')}" alt="" style="width:48px;border-radius:4px">` : ''}<div class="grow"><b>${esc(r.qty)} × ${esc(r.name)}</b><br><span style="color:#5C626C;font-size:14px">${esc([r.setName, r.localId, r.cond].filter(Boolean).join(' · '))}</span><br><span style="color:#5C626C;font-size:14px">${esc(r.qty)} × ${krDK(r.unit)}</span></div><b class="nw">${krDK(r.total)}</b></div>
+  <div class="row between b"><span>I alt</span><span>${krDK(r.total)}</span></div>
   <span style="color:#5C626C;font-size:14px">Betalt med ${esc(r.method)}. Privat salg, ingen moms.</span>
   <div style="background:#F1EEE6;border-radius:10px;padding:8px 12px"><span style="color:#5C626C;font-size:12px">Kontrolkode</span><div style="font:700 17px 'Space Grotesk',monospace;letter-spacing:1px">${esc(r.code)}</div></div>
   ${extra || ''}</div>`;
@@ -793,12 +822,12 @@ function vKvit(){
   return `<div class="col">${back()}<h1>Kvitteringer</h1>
   ${pend.length ? `<div class="col" style="gap:8px"><h3>Venter på dig</h3>${pend.map(rcRow).join('')}</div>` : ''}
   <div class="pills">${[['all','Alle'],['sold','Solgt'],['bought','Købt']].map(([k, l]) => `<button class="pill" data-act="rcf" data-v="${k}" aria-pressed="${S.rcFilter === k}">${l}</button>`).join('')}</div>
-  ${rows.length || locals.length ? rows.map(rcRow).join('') + locals.map(s => `<button class="li" data-act="openLocalR" data-v="${esc(s.id)}"><div class="grow col" style="gap:2px"><span class="b">${esc(s.qty)} × ${esc(s.name)}</span><span class="tiny mut">Solgt til ${esc(s.buyer || 'køber uden app')} · ${esc(s.date)}</span><span class="tiny mut">Kvittering uden app</span></div><b class="nw">${kr(s.total)}</b></button>`).join('')
+  ${rows.length || locals.length ? rows.map(rcRow).join('') + locals.map(s => `<button class="li" data-act="openLocalR" data-v="${esc(s.id)}"><div class="grow col" style="gap:2px"><span class="b">${esc(s.qty)} × ${esc(s.name)}</span><span class="tiny mut">Solgt til ${esc(s.buyer || 'køber uden app')} · ${esc(s.date)}</span><span class="tiny mut">Kvittering uden app</span></div><b class="nw">${krDK(s.total)}</b></button>`).join('')
   : `<div class="box"><p class="mut" style="margin:0">Ingen kvitteringer endnu. Når du sælger et kort, ligger kvitteringen her.</p></div>`}</div>`;
 }
 function rcRow(row){
   const st = statusOf(row), sold = row.seller === user.id, d = row.data || {};
-  return `<button class="li" data-act="openR" data-v="${esc(row.id)}"><div class="grow col" style="gap:2px"><span class="b">${esc(d.qty)} × ${esc(d.name)}</span><span class="tiny mut">${sold ? 'Solgt til' : 'Købt af'} ${esc(pname(sold ? row.buyer : row.seller))} · ${esc(d.date || '')}</span><span class="tiny b" style="color:${st.col}">${esc(st.s)}</span></div><b class="nw">${kr(d.total)}</b></button>`;
+  return `<button class="li" data-act="openR" data-v="${esc(row.id)}"><div class="grow col" style="gap:2px"><span class="b">${esc(d.qty)} × ${esc(d.name)}</span><span class="tiny mut">${sold ? 'Solgt til' : 'Købt af'} ${esc(pname(sold ? row.buyer : row.seller))} · ${esc(d.date || '')}</span><span class="tiny b" style="color:${st.col}">${esc(st.s)}</span></div><b class="nw">${krDK(d.total)}</b></button>`;
 }
 
 /* --- venner --- */
@@ -1040,7 +1069,7 @@ function vHome(){
   ${F.pop !== false ? `<section class="col" style="gap:8px"><h2>Populære kort</h2>
     <div class="pills" role="group" aria-label="Sortér populære kort"><button class="pill" data-act="homeMode" data-v="value" aria-pressed="${H.mode === 'value'}">Mest værdifulde</button><button class="pill" data-act="homeMode" data-v="up" aria-pressed="${H.mode === 'up'}">Stiger mest</button><button class="pill" data-act="homeMode" data-v="down" aria-pressed="${H.mode === 'down'}">Falder mest</button></div>
     <div class="hscroll" role="list">${pop.length ? pop.map(miniCard).join('') : '<span class="small mut">Ingen kort matcher.</span>'}</div>
-    <span class="tiny mut">${gradedOn(F) ? `Priser er median af solgte ${esc(gradeLabel(F.grade))}-kort på eBay m.fl., omregnet til kroner.${gLimited ? ' Dagens kvote er brugt op, så nogle kort mangler pris.' : ''}${!user ? ' Log ind for at se gradede priser.' : ''}` : 'Priser er Cardmarket trend for kort uden gradering, omregnet til kroner. Ændringen er i forhold til 30-dages gennemsnittet.'}</span></section>` : ''}
+    <span class="tiny mut">${gradedOn(F) ? `Priser er median af solgte ${esc(gradeLabel(F.grade))}-kort på eBay m.fl., omregnet til din valuta.${gLimited ? ' Dagens kvote er brugt op, så nogle kort mangler pris.' : ''}${!user ? ' Log ind for at se gradede priser.' : ''}` : 'Priser er Cardmarket trend for kort uden gradering, omregnet til din valuta. Ændringen er i forhold til 30-dages gennemsnittet.'}</span></section>` : ''}
   ${F.sets !== false ? `<section class="col" style="gap:8px"><h2>Nyeste sæt</h2>
     <div class="hscroll" role="list">${setsF.length ? '' : '<span class="small mut">Ingen sæt matcher.</span>'}${setsF.map(s => `<button class="hset" data-act="openSet" data-v="${esc(s.id)}" data-l="en"><span class="hset-logo">${s.logo ? `<img src="${esc(s.logo)}.png" alt="" loading="lazy" onerror="this.remove()">` : ''}<span>${esc(s.name)}</span></span><span class="tiny mut">${esc(s.serie || '')}</span><span class="tiny">${esc(fmtDate(s.date))} · ${esc(s.official || '?')} kort</span></button>`).join('')}</div></section>` : ''}
   ${movers.length && F.mine !== false ? `<section class="col" style="gap:8px"><h2>Dine kort, der bevæger sig</h2>${movers.map(m => `<button class="li" data-act="openEntry" data-v="${esc(m.e.id)}">${artEl(m.e.image, m.e.name)}<div class="grow"><div class="b">${esc(m.e.name)}</div><div class="tiny mut">${esc(m.e.setName)} · ${kr(unitValue(m.e))}</div></div><b class="nw ${m.ch >= 0 ? 'up' : 'down'}">${pct(m.ch)}</b></button>`).join('')}</section>` : ''}
@@ -1542,7 +1571,7 @@ function addCard(){
   const {id, lang} = S.view, c = cached(id, lang); if (!c) return;
   const e = {id:uid(), cardId:c.id, api:lang || 'en', name:c.name, setId:c.set && c.set.id, setName:c.set && c.set.name, localId:c.localId, official:c.set && c.set.cardCount && c.set.cardCount.official,
     image:c.image || '', rarity:c.rarity || '', game:curGame().id, coll:$('#aColl').value, qty:Math.max(1, parseInt($('#aQty').value) || 1), cond:$('#aCond').value, variant:$('#aVar').value, lang:$('#aLang').value,
-    buy:Math.max(0, parseInt($('#aBuy').value) || 0), manual:0, note:'', added:new Date().toISOString()};
+    buy:Math.max(0, fromCur(parseFloat($('#aBuy').value) || 0)), manual:0, note:'', added:new Date().toISOString()};
   if ($('#aCo').value){ e.grade = {co:$('#aCo').value, g:$('#aG').value}; e.cond = 'Gradet (PSA/BGS/CGC)'; }
   applyPrice(e, c); applyGraded(e);
   S.data.entries.push(e); save();
@@ -1702,11 +1731,12 @@ document.addEventListener('change', ev => {
   if (t.dataset.f === 'sort'){ S.sort = t.value; render(); }
   else if (t.dataset.e && S.view && S.view.type === 'entry'){
     const e = entry(S.view.id), k = t.dataset.e; let v = t.value;
-    if (['qty','buy','manual'].includes(k)) v = Math.max(k === 'qty' ? 1 : 0, parseInt(v) || 0);
+    if (k === 'qty') v = Math.max(1, parseInt(v) || 0);
+    else if (k === 'buy' || k === 'manual') v = Math.max(0, fromCur(parseFloat(v) || 0)); // indtastet i valgt valuta, gemt i kroner
     e[k] = v; if (k === 'manual') checkAlert(e); save(); if (k !== 'note') render();
   }
   else if (t.dataset.a && S.view && S.view.type === 'entry'){
-    const e = entry(S.view.id); e.alert = e.alert || {}; e.alert[t.dataset.a] = Math.max(0, parseInt(t.value) || 0); e.alert.last = null;
+    const e = entry(S.view.id); e.alert = e.alert || {}; e.alert[t.dataset.a] = Math.max(0, fromCur(parseFloat(t.value) || 0)); e.alert.last = null;
     if (!e.alert.below && !e.alert.above) delete e.alert; else checkAlert(e);
     save(); render(); toast(e.alert ? 'Prisalarmen er gemt.' : 'Prisalarmen er slået fra.');
   }

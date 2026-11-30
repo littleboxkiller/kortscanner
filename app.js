@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '33';
+const APP_VERSION = '34';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 // alle samlinger: de faste + dem man selv har oprettet (gemt i meta-rækken)
@@ -1010,6 +1010,52 @@ function applyTrades(){
 }
 
 /* --- overfør samling fra andre apps (CSV, regneark eller en liste) --- */
+// guider til at eksportere fra andre apps, på tre sprog (menuerne kan ændre sig, når apps opdateres)
+const L3 = a => Array.isArray(a) ? a[{da:0, en:1, ja:2}[UI] || 0] || a[0] : a;
+const IMP_GUIDES = [
+  {id:'collectr', name:'Collectr', note:['Eksport kræver Collectr PRO.', 'Export requires Collectr PRO.', 'エクスポートにはCollectr PROが必要です。'], steps:[
+    ['Åbn <b>Portfolio</b> i Collectr.', 'Open <b>Portfolio</b> in Collectr.', 'Collectrで<b>Portfolio</b>を開きます。'],
+    ['Tryk på de <b>tre prikker</b> øverst til højre, og vælg <b>Export</b>.', 'Tap the <b>three dots</b> at the top right and choose <b>Export</b>.', '右上の<b>︙（3つの点）</b>をタップし、<b>Export</b>を選びます。'],
+    ['Skriv din e-mail. Collectr sender filen til dig.', 'Enter your email. Collectr sends you the file.', 'メールアドレスを入力すると、Collectrからファイルが届きます。']]},
+  {id:'tcgplayer', name:'TCGplayer', steps:[
+    ['Gå til <b>indstillingerne</b> i TCGplayer-appen.', 'Go to the <b>settings</b> in the TCGplayer app.', 'TCGplayerアプリの<b>設定</b>を開きます。'],
+    ['Sæt eksport-formatet (<b>Email Export</b> eller <b>Default share format</b>) til <b>CSV</b>, og slå <b>Export Email as Attachment</b> til.', 'Set the export format (<b>Email Export</b> or <b>Default share format</b>) to <b>CSV</b>, and turn on <b>Export Email as Attachment</b>.', 'エクスポート形式（<b>Email Export</b>または<b>Default share format</b>）を<b>CSV</b>にし、<b>Export Email as Attachment</b>をオンにします。'],
+    ['Åbn <b>CSV Output Settings</b>, og slå kolonnerne for navn, sæt, nummer, antal og stand til.', 'Open <b>CSV Output Settings</b> and turn on the columns for name, set, number, quantity and condition.', '<b>CSV Output Settings</b>で、名前・セット・番号・枚数・状態の列をオンにします。'],
+    ['Gå til fanen <b>Collection</b>, åbn listen, og tryk på de <b>tre prikker</b> øverst til højre.', 'Go to the <b>Collection</b> tab, open the list and tap the <b>three dots</b> at the top right.', '<b>Collection</b>タブでリストを開き、右上の<b>︙</b>をタップします。'],
+    ['Vælg eksport, og send listen til dig selv på mail.', 'Choose export and email the list to yourself.', 'エクスポートを選び、自分宛てにメールで送ります。']]},
+  {id:'dragon', name:'Dragon Shield', steps:[
+    ['Åbn den mappe (folder) med kort, du vil overføre.', 'Open the folder with the cards you want to transfer.', '移行したいカードのフォルダを開きます。'],
+    ['Find <b>Export</b> i mappens menu.', 'Find <b>Export</b> in the folder menu.', 'フォルダのメニューから<b>Export</b>を選びます。'],
+    ['Vælg <b>CSV</b>, og gem eller send filen til dig selv.', 'Choose <b>CSV</b> and save or send the file to yourself.', '<b>CSV</b>を選び、ファイルを保存するか自分宛てに送ります。'],
+    ['Har du flere mapper, gentager du det for hver mappe.', 'If you have several folders, repeat this for each one.', 'フォルダが複数ある場合は、それぞれ繰り返します。']]},
+  {id:'manabox', name:'ManaBox', steps:[
+    ['Gå til fanen <b>Collection</b>.', 'Go to the <b>Collection</b> tab.', '<b>Collection</b>タブを開きます。'],
+    ['Tryk på menuen øverst til højre, og vælg <b>Export</b>.', 'Tap the menu at the top right and choose <b>Export</b>.', '右上のメニューから<b>Export</b>を選びます。'],
+    ['Vælg <b>CSV</b>, og gem filen.', 'Choose <b>CSV</b> and save the file.', '<b>CSV</b>を選んで保存します。']]},
+  {id:'eyevo', name:'Eyevo', steps:[
+    ['Åbn den samling, du vil overføre.', 'Open the collection you want to transfer.', '移行したいコレクションを開きます。'],
+    ['Vælg <b>Export Collection</b>.', 'Choose <b>Export Collection</b>.', '<b>Export Collection</b>を選びます。'],
+    ['Vælg <b>CSV</b>, og gem filen.', 'Choose <b>CSV</b> and save the file.', '<b>CSV</b>を選んで保存します。']]},
+  {id:'sheet', name:['Regneark', 'Spreadsheet', 'スプレッドシート'], steps:[
+    ['Sørg for, at regnearket har en kolonne med <b>kortnavn</b> og helst også <b>nummer</b> (f.eks. 223/197), <b>sæt</b> og <b>antal</b>. Første række skal være overskrifter.', 'Make sure the sheet has a <b>card name</b> column and preferably <b>number</b> (e.g. 223/197), <b>set</b> and <b>quantity</b>. The first row must be headings.', '<b>カード名</b>の列と、できれば<b>番号</b>（例：223/197）・<b>セット</b>・<b>枚数</b>の列を用意し、1行目を見出しにします。'],
+    ['<b>Excel:</b> Filer → Gem som → vælg <b>CSV</b>.', '<b>Excel:</b> File → Save As → choose <b>CSV</b>.', '<b>Excel：</b>ファイル → 名前を付けて保存 → <b>CSV</b>。'],
+    ['<b>Google Sheets:</b> Filer → Download → <b>CSV</b>.', '<b>Google Sheets:</b> File → Download → <b>CSV</b>.', '<b>Googleスプレッドシート：</b>ファイル → ダウンロード → <b>CSV</b>。'],
+    ['<b>Numbers:</b> Del → Eksportér → <b>CSV</b>.', '<b>Numbers:</b> Share → Export → <b>CSV</b>.', '<b>Numbers：</b>共有 → 書き出す → <b>CSV</b>。']]},
+  {id:'other', name:['Anden app', 'Other app', 'その他のアプリ'], steps:[
+    ['Kig efter <b>Export</b>, <b>Eksportér</b>, <b>Del samling</b> eller <b>Download CSV</b> – ofte i indstillingerne eller i samlingens menu (tre prikker).', 'Look for <b>Export</b>, <b>Share collection</b> or <b>Download CSV</b> – often in the settings or the collection menu (three dots).', '<b>Export</b>、<b>コレクションを共有</b>、<b>CSVをダウンロード</b>などを探してください（設定やコレクションのメニュー「︙」にあることが多いです）。'],
+    ['Vælg <b>CSV</b>, hvis du kan vælge format. En tekstliste virker også.', 'Choose <b>CSV</b> if you can pick a format. A text list works too.', '形式を選べる場合は<b>CSV</b>を選びます。テキストのリストでも大丈夫です。'],
+    ['Kan appen slet ikke eksportere, kan du skrive til appens support og spørge, eller bruge "Indsæt en liste" nederst.', 'If the app can\'t export at all, ask the app\'s support, or use "Paste a list" at the bottom.', 'エクスポートできない場合は、そのアプリのサポートに問い合わせるか、下の「リストを貼り付け」を使ってください。']]},
+];
+const IMP_FILE = [
+  ['Får du filen på mail: åbn mailen på telefonen, tryk på den vedhæftede fil, tryk på Del-knappen og vælg <b>Gem i Filer</b>.', 'If you get the file by email: open the email on your phone, tap the attachment, tap the Share button and choose <b>Save to Files</b>.', 'メールで届いた場合：スマホでメールを開き、添付ファイルをタップして共有ボタンから<b>"ファイル"に保存</b>を選びます。'],
+  ['Ligger filen allerede på telefonen (i Filer eller Overførsler), er du klar.', 'If the file is already on your phone (in Files or Downloads), you\'re ready.', 'すでにスマホ（ファイルやダウンロード）にあれば準備完了です。']];
+const IMP_APP = [
+  ['Appen finder selv ud af, hvilke kolonner der er navn, sæt, nummer, antal, stand og købspris. <b>Du tjekker</b>, at det ser rigtigt ud, og trykker "Find kortene".', 'The app works out which columns are name, set, number, quantity, condition and purchase price. <b>You check</b> it looks right and tap "Find the cards".', 'アプリが名前・セット・番号・枚数・状態・購入価格の列を自動で判断します。<b>あなたは</b>内容を確認して「カードを探す」をタップします。'],
+  ['Appen leder kortene op i kortdatabasen og deler dem i <b>Fundet</b>, <b>Usikre</b> og <b>Ikke fundet</b>.', 'The app looks the cards up in the card database and sorts them into <b>Found</b>, <b>Unsure</b> and <b>Not found</b>.', 'アプリがデータベースでカードを探し、<b>見つかった</b>・<b>不確か</b>・<b>見つからない</b>に分けます。'],
+  ['<b>Du kigger</b> listen med usikre kort igennem og fjerner fluebenet ved de forkerte.', '<b>You go</b> through the unsure cards and untick the wrong ones.', '<b>あなたは</b>不確かなカードを確認し、間違っているもののチェックを外します。'],
+  ['<b>Du vælger</b> samling og trykker "Overfør". Priserne hentes bagefter af sig selv – lad appen være åben i et par minutter.', '<b>You pick</b> a collection and tap "Transfer". Prices load by themselves afterwards – keep the app open for a few minutes.', '<b>あなたは</b>コレクションを選んで「移行」をタップします。価格は後から自動で取得されるので、数分間アプリを開いたままにしてください。'],
+  ['Kort under "Ikke fundet" søger du selv frem bagefter.', 'You search for the cards under "Not found" yourself afterwards.', '「見つからない」のカードは、後でご自身で検索してください。']];
+
 const IMP_FIELDS = [
   ['name', 'Kortnavn', ['name','card name','cardname','product name','productname','card','navn','kortnavn','product','title','pokemon']],
   ['set', 'Sæt', ['set','set name','setname','expansion','expansion name','edition name','group','series name','sæt','serie','set_name']],
@@ -1119,11 +1165,19 @@ async function impMatch(){
 }
 function vImport(){
   const I = S.imp;
-  if (!I) return `<div class="col">${back()}<h1>Overfør kort fra en anden app</h1>
-  <p class="small mut" style="margin:0">Har du scannet dine kort i en anden app, behøver du ikke scanne dem igen. Eksportér samlingen fra den anden app, og hent filen ind her.</p>
-  <div class="box col"><h3>1. Eksportér fra den anden app</h3><p class="small mut" style="margin:0">Find "Export", "Eksportér" eller "Download CSV" i den anden app – ofte under indstillinger eller samlingens menu. Det virker med de fleste apps og regneark, f.eks. Collectr, TCGplayer, Dragon Shield og ManaBox, og med Excel eller Google Sheets gemt som CSV.</p></div>
-  <div class="box col"><h3>2. Hent filen ind</h3><label class="btn full" for="impIn">Vælg fil (CSV eller tekst)</label><span class="tiny mut">Appen finder selv navn, sæt, nummer, antal, stand og købspris.</span></div>
-  <div class="box col"><h3>Eller indsæt en liste</h3><textarea class="i" id="impText" rows="5" placeholder="2 Charizard ex 223/197 Obsidian Flames&#10;Umbreon VMAX 215/203 Evolving Skies"></textarea><button class="btn ghost" data-act="impPaste">Find kortene</button></div></div>`;
+  if (!I){
+    const g = IMP_GUIDES.find(x => x.id === S.impApp);
+    const steps = list => `<ol class="steps notr">${list.map(t => `<li>${L3(t)}</li>`).join('')}</ol>`;
+    return `<div class="col">${back()}<h1>Overfør kort fra en anden app</h1>
+  <p class="small mut" style="margin:0">Har du scannet dine kort i en anden app, behøver du ikke scanne dem igen. Følg guiden – det tager et par minutter.</p>
+  <div class="box col"><h3>Trin 1: Hvilken app kommer du fra?</h3>
+  <div class="pills" role="group" aria-label="Vælg app">${IMP_GUIDES.map(x => `<button class="pill notr" data-act="impApp" data-v="${x.id}" aria-pressed="${S.impApp === x.id}">${esc(L3(x.name))}</button>`).join('')}</div></div>
+  ${g ? `<div class="box col"><h3>Trin 2: Det gør du i den anden app</h3>${g.note ? `<div class="note notr">${L3(g.note)}</div>` : ''}${steps(g.steps)}</div>
+  <div class="box col"><h3>Trin 3: Få filen over på telefonen</h3>${steps(IMP_FILE)}</div>
+  <div class="box col"><h3>Trin 4: Hent filen ind her</h3><label class="btn full" for="impIn">Vælg fil</label><span class="tiny mut">Tryk "Gennemse" eller "Filer", og find filen. Den ender typisk på .csv eller .txt.</span></div>
+  <div class="box col"><h3>Trin 5: Det klarer appen</h3>${steps(IMP_APP)}</div>` : ''}
+  <details class="box"><summary class="b" style="cursor:pointer">Har du ingen fil? Indsæt en liste</summary><div class="col" style="margin-top:10px"><p class="small mut" style="margin:0">Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.</p><textarea class="i" id="impText" rows="5" placeholder="2 Charizard ex 223/197 Obsidian Flames&#10;Umbreon VMAX 215/203 Evolving Skies"></textarea><button class="btn ghost" data-act="impPaste">Find kortene</button></div></details></div>`;
+  }
   if (I.phase === 'busy') return `<div class="col">${back()}<h1>Overfør kort</h1>${spinner(I.msg || 'Arbejder …')}</div>`;
   if (I.phase === 'map'){
     const sample = I.body.slice(0, 3);
@@ -2505,6 +2559,7 @@ document.addEventListener('click', async ev => {
     case 'impDo': impDo(); return;
     case 'impPaste': { const t = ($('#impText') || {}).value || ''; if (!t.trim()){ toast('Indsæt din liste først.'); return; } impStart(t, ''); return; }
     case 'impOpen': S.imp = null; go({type:'import'}); return;
+    case 'impApp': S.impApp = v; break;
     case 'tAccept': answerTrade(true); return;
     case 'tReject': answerTrade(false); return;
     default: return;

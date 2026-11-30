@@ -945,4 +945,17 @@ T = [
 ("3 kort er overført, 2 sprunget over. Priserne hentes nu.", "3 cards transferred, 2 skipped. Loading prices now.", "3枚を移行し、2枚をスキップしました。価格を取得しています。"),
 ("Overført fra {s}", "Transferred from {s}", "{s}から移行"),
 ("Overført", "Transferred", "移行済み"),
+
+# --- v34: guide til overførsel ---
+("Følg guiden – det tager et par minutter.", "Follow the guide – it takes a few minutes.", "ガイドに沿って進めてください（数分で終わります）。"),
+("Trin 1: Hvilken app kommer du fra?", "Step 1: Which app are you coming from?", "ステップ1：どのアプリから移行しますか？"),
+("Vælg app", "Choose app", "アプリを選択"),
+("Trin 2: Det gør du i den anden app", "Step 2: What you do in the other app", "ステップ2：他のアプリでの操作"),
+("Trin 3: Få filen over på telefonen", "Step 3: Get the file onto your phone", "ステップ3：ファイルをスマホに保存"),
+("Trin 4: Hent filen ind her", "Step 4: Load the file here", "ステップ4：ここでファイルを読み込む"),
+("Vælg fil", "Choose file", "ファイルを選択"),
+("Tryk \"Gennemse\" eller \"Filer\", og find filen. Den ender typisk på .csv eller .txt.", "Tap \"Browse\" or \"Files\" and find the file. It usually ends in .csv or .txt.", "「ブラウズ」または「ファイル」をタップしてファイルを探してください。通常は .csv か .txt で終わります。"),
+("Trin 5: Det klarer appen", "Step 5: The app takes care of the rest", "ステップ5：あとはアプリにお任せ"),
+("Har du ingen fil? Indsæt en liste", "No file? Paste a list", "ファイルがない？リストを貼り付け"),
+("Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.", "Type or paste one card per line: quantity, name, number and set.", "1行に1枚ずつ入力または貼り付けてください：枚数・名前・番号・セット。"),
 ]

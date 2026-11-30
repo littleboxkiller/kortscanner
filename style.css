@@ -141,3 +141,5 @@ html[lang=ja] .tabs button{font-size:11px;white-space:nowrap;letter-spacing:-.2p
 .tile.picked{outline:3px solid var(--acc);outline-offset:-1px}
 .mcheck{width:30px;height:30px;flex:none;border-radius:8px;border:2px solid var(--mut);background:transparent;color:var(--accInk);font-weight:700;display:grid;place-items:center;padding:0}
 .mcheck[aria-pressed="true"]{background:var(--acc);border-color:var(--acc)}
+.steps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.45}
+.steps li::marker{font-weight:700;color:var(--acc)}

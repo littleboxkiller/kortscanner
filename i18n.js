@@ -876,7 +876,18 @@ window.I18N = {
 "{0} kort er overført. Priserne hentes nu.": "{0} cards transferred. Loading prices now.",
 "{0} kort er overført, {1} sprunget over. Priserne hentes nu.": "{0} cards transferred, {1} skipped. Loading prices now.",
 "Overført fra {s}": "Transferred from {s}",
-"Overført": "Transferred"
+"Overført": "Transferred",
+"Følg guiden – det tager et par minutter.": "Follow the guide – it takes a few minutes.",
+"Trin {0} Hvilken app kommer du fra?": "Step {0} Which app are you coming from?",
+"Vælg app": "Choose app",
+"Trin {0} Det gør du i den anden app": "Step {0} What you do in the other app",
+"Trin {0} Få filen over på telefonen": "Step {0} Get the file onto your phone",
+"Trin {0} Hent filen ind her": "Step {0} Load the file here",
+"Vælg fil": "Choose file",
+"Tryk \"Gennemse\" eller \"Filer\", og find filen. Den ender typisk på .csv eller .txt.": "Tap \"Browse\" or \"Files\" and find the file. It usually ends in .csv or .txt.",
+"Trin {0} Det klarer appen": "Step {0} The app takes care of the rest",
+"Har du ingen fil? Indsæt en liste": "No file? Paste a list",
+"Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.": "Type or paste one card per line: quantity, name, number and set."
 },
 "ja": {
 "Til startsiden": "ホームへ",
@@ -1753,6 +1764,17 @@ window.I18N = {
 "{0} kort er overført. Priserne hentes nu.": "{0}枚を移行しました。価格を取得しています。",
 "{0} kort er overført, {1} sprunget over. Priserne hentes nu.": "{0}枚を移行し、{1}枚をスキップしました。価格を取得しています。",
 "Overført fra {s}": "{s}から移行",
-"Overført": "移行済み"
+"Overført": "移行済み",
+"Følg guiden – det tager et par minutter.": "ガイドに沿って進めてください（数分で終わります）。",
+"Trin {0} Hvilken app kommer du fra?": "ステップ{0}：どのアプリから移行しますか？",
+"Vælg app": "アプリを選択",
+"Trin {0} Det gør du i den anden app": "ステップ{0}：他のアプリでの操作",
+"Trin {0} Få filen over på telefonen": "ステップ{0}：ファイルをスマホに保存",
+"Trin {0} Hent filen ind her": "ステップ{0}：ここでファイルを読み込む",
+"Vælg fil": "ファイルを選択",
+"Tryk \"Gennemse\" eller \"Filer\", og find filen. Den ender typisk på .csv eller .txt.": "「ブラウズ」または「ファイル」をタップしてファイルを探してください。通常は .csv か .txt で終わります。",
+"Trin {0} Det klarer appen": "ステップ{0}：あとはアプリにお任せ",
+"Har du ingen fil? Indsæt en liste": "ファイルがない？リストを貼り付け",
+"Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.": "1行に1枚ずつ入力または貼り付けてください：枚数・名前・番号・セット。"
 }
 };

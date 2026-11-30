@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '32';
+const APP_VERSION = '33';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 // alle samlinger: de faste + dem man selv har oprettet (gemt i meta-rækken)
@@ -200,8 +200,8 @@ async function syncTable(table, list, key){
   const now = {}; list.forEach(x => now[x.id] = JSON.stringify(x));
   const up = list.filter(x => synced[key][x.id] !== now[x.id]).map(x => ({id:x.id, user_id:user.id, data:x}));
   const del = Object.keys(synced[key]).filter(id => !(id in now));
-  if (up.length){ const {error} = await sb.from(table).upsert(up); if (error) throw error; up.forEach(r => synced[key][r.id] = now[r.id]); }
-  if (del.length){ const {error} = await sb.from(table).delete().in('id', del); if (error) throw error; del.forEach(id => delete synced[key][id]); }
+  for (let i = 0; i < up.length; i += 400){ const part = up.slice(i, i + 400); const {error} = await sb.from(table).upsert(part); if (error) throw error; part.forEach(r => synced[key][r.id] = now[r.id]); }
+  for (let i = 0; i < del.length; i += 200){ const part = del.slice(i, i + 200); const {error} = await sb.from(table).delete().in('id', part); if (error) throw error; part.forEach(id => delete synced[key][id]); }
 }
 async function syncUp(){
   if (!sb || !user) return;
@@ -403,12 +403,11 @@ async function refreshPrices(all){
   if (S.refreshing) return; S.refreshing = true; render();
   const list = S.data.entries.filter(e => all || !e.eurDate || Date.now() - e.eurDate > 864e5);
   let n = 0;
-  for (const e of list){
-    try { delete S.cardCache[ck(e.cardId, e.api)]; const c = await getCard(e.cardId, e.api); if (c){ await ptcgFill(c, e.api); applyPrice(e, c); if (c.image && c.image !== e.image) e.image = c.image; } n++; }
-    catch(x){ break; }
-    if (n % 5 === 0){ save(); render(); }
-    await new Promise(r => setTimeout(r, 120));
-  }
+  let stop = false, k = 0;
+  const one = async e => { try { delete S.cardCache[ck(e.cardId, e.api)]; const c = await getCard(e.cardId, e.api); if (c){ await ptcgFill(c, e.api); applyPrice(e, c); if (c.image && c.image !== e.image) e.image = c.image; } n++; } catch(x){ stop = true; } };
+  // fire kort ad gangen, så en stor samling ikke tager evigheder
+  const work = async () => { while (!stop && k < list.length){ const e = list[k++]; await one(e); if (n % 20 === 0){ persistLocal(); if (S.tab === 'samling' && !S.view) render(); } await new Promise(r => setTimeout(r, 60)); } };
+  await Promise.all([work(), work(), work(), work()]);
   const gr = S.data.entries.filter(e => e.grade && e.grade.co && e.tcg);
   if (gr.length){ await fetchGraded(gr.map(e => e.tcg), 8); gr.forEach(applyGraded); }
   save(); S.refreshing = false; render();
@@ -1010,6 +1009,168 @@ function applyTrades(){
   S.data.entries.push(...added); save(); toast(rows.length === 1 ? 'Et bytte er gennemført.' : rows.length + ' byttehandler er gennemført.'); priceUp(added);
 }
 
+/* --- overfør samling fra andre apps (CSV, regneark eller en liste) --- */
+const IMP_FIELDS = [
+  ['name', 'Kortnavn', ['name','card name','cardname','product name','productname','card','navn','kortnavn','product','title','pokemon']],
+  ['set', 'Sæt', ['set','set name','setname','expansion','expansion name','edition name','group','series name','sæt','serie','set_name']],
+  ['number', 'Nummer', ['number','card number','cardnumber','no','no.','#','collector number','collector_number','card no','card #','nummer','nr','number in set','num']],
+  ['qty', 'Antal', ['quantity','qty','count','amount','antal','total quantity','owned','copies','have','add to quantity']],
+  ['cond', 'Stand', ['condition','cond','stand','card condition']],
+  ['variant', 'Variant', ['printing','variant','finish','foil','holo','edition','print','version','type']],
+  ['buy', 'Købspris pr. stk.', ['purchase price','price paid','paid','cost','average cost paid','avg cost','buy price','købspris','purchase','cost basis','acquired price']],
+  ['grade', 'Gradering', ['grade','graded','grading','psa','grade value','grading company']],
+  ['lang', 'Sprog', ['language','lang','sprog']],
+];
+function parseCsv(text){
+  text = String(text || '').replace(/^﻿/, '');
+  const first = text.split(/\r?\n/).find(l => l.trim()) || '';
+  const delim = [',', ';', '\t', '|'].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0];
+  const d = delim[1] > 1 ? delim[0] : null;
+  if (!d) return {rows:text.split(/\r?\n/).map(l => [l.trim()]).filter(r => r[0]), delim:null};
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++){
+    const ch = text[i];
+    if (q){ if (ch === '"'){ if (text[i + 1] === '"'){ cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"' && !cell) q = true;
+    else if (ch === d){ row.push(cell.trim()); cell = ''; }
+    else if (ch === '\n' || ch === '\r'){ if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell.trim()); if (row.some(x => x)) rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  row.push(cell.trim()); if (row.some(x => x)) rows.push(row);
+  return {rows, delim:d};
+}
+const normH = h => String(h || '').toLowerCase().replace(/[_\-]+/g, ' ').replace(/[^a-z0-9æøå #.]/g, '').trim();
+function autoMap(header){
+  const map = {}, used = new Set(), H = header.map(normH);
+  IMP_FIELDS.forEach(([k, , syn]) => { let i = H.findIndex((h, j) => !used.has(j) && syn.includes(h)); if (i < 0) i = H.findIndex((h, j) => !used.has(j) && syn.some(s => s.length > 3 && h.includes(s))); if (i >= 0){ map[k] = i; used.add(i); } });
+  return map;
+}
+// en linje fra en tekstliste: "4x Charizard ex 223/197 Obsidian Flames"
+function parseLine(l){
+  let s = l.replace(/\s+/g, ' ').trim(), qty = 1;
+  const mq = s.match(/^(\d{1,3})\s*[x×]?\s+(.+)$/i) || s.match(/^(.+?)\s+[x×]\s*(\d{1,3})$/i);
+  if (mq){ if (/^\d/.test(mq[1])){ qty = +mq[1]; s = mq[2]; } else { qty = +mq[2]; s = mq[1]; } }
+  const mn = s.match(/(?:#\s*)?\b([A-Z]{0,5}\d{1,4}[a-z]?)\s*\/\s*([A-Z]{0,4}\d{1,4})\b/) || s.match(/(?:#\s*)?\b((?:SWSH|SVP?|SM|XY|BW|DP|HGSS|TG|GG|SV)\d{1,4})\b/i);
+  let number = '', name = s, set = '';
+  if (mn){ number = mn[1]; const parts = s.split(mn[0]); name = parts[0].replace(/[-–·,#(]+\s*$/, '').trim(); set = (parts[1] || '').replace(/^[\s\-–·,)]+/, '').trim(); }
+  return {name, number, set, qty};
+}
+const normSet = s => String(s || '').toLowerCase().replace(/pok[eé]mon( tcg)?/g, '').replace(/^\s*(sv|swsh|sm|xy|me)\s*\d*[a-z]?\s*[:\-–]\s*/, '').replace(/scarlet (&|and) violet|sword (&|and) shield|sun (&|and) moon|mega evolution/g, m => m).replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
+const normNum = n => String(n || '').split('/')[0].trim().toLowerCase().replace(/^#/, '').replace(/^0+(?=\d)/, '');
+function impMatcher(idx){
+  const sets = {}, byKey = new Map(), byNum = new Map(), bySet = new Map();
+  idx.forEach(c => { const sid = setOf(c.id); const k = sid + '|' + c.loc; byKey.set(k, c); (bySet.get(sid) || bySet.set(sid, []).get(sid)).push(c); (byNum.get(c.loc) || byNum.set(c.loc, []).get(c.loc)).push(c); if (c.setName && !sets[sid]) sets[sid] = {id:sid, n:normSet(c.setName), raw:c.setName}; });
+  const setList = Object.values(sets);
+  const setCache = {};
+  const findSets = name => {
+    const n = normSet(name); if (!n) return [];
+    if (setCache[n]) return setCache[n];
+    let hit = setList.filter(s => s.n === n);
+    if (!hit.length) hit = setList.filter(s => s.n.length > 3 && (n.endsWith(s.n) || s.n.endsWith(n)));
+    if (!hit.length){ const w = n.split(' ').filter(x => x.length > 2); hit = setList.map(s => ({s, sc:w.filter(x => s.n.split(' ').includes(x)).length / Math.max(w.length, s.n.split(' ').length)})).filter(x => x.sc >= 0.5).sort((a, b) => b.sc - a.sc).map(x => x.s).slice(0, 3); }
+    if (!hit.length){ const id = String(name).trim().toLowerCase(); if (sets[id]) hit = [sets[id]]; }
+    return setCache[n] = hit;
+  };
+  const nameOk = (c, name) => { const a = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), b = c.nw.join(' '); if (!a) return true; return b === a || b.startsWith(a.split(' ')[0]) || a.startsWith(c.nw[0] || '§'); };
+  return r => {
+    const num = normNum(r.number), ss = findSets(r.set);
+    if (num){
+      for (const s of ss){ const c = byKey.get(s.id + '|' + num); if (c) return {c, sure:nameOk(c, r.name)}; }
+      const cands = (byNum.get(num) || []).filter(c => nameOk(c, r.name));
+      if (cands.length === 1) return {c:cands[0], sure:!r.set};
+      if (cands.length > 1){ cands.sort((a, b) => b.ord - a.ord); return {c:cands[0], sure:false, alt:cands.slice(1, 6)}; }
+    }
+    if (r.name){
+      const words = String(r.name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const pool = ss.flatMap(s => bySet.get(s.id) || []);
+      const hit = pool.filter(c => c.nw.join(' ') === words);
+      if (hit.length) return {c:hit[0], sure:hit.length === 1 && !num, alt:hit.slice(1, 6)};
+    }
+    return null;
+  };
+}
+function impCond(s){ s = String(s || '').toLowerCase().trim(); if (!s) return 'Near Mint'; if (/grade|psa|bgs|cgc/.test(s)) return 'Gradet (PSA/BGS/CGC)'; if (/near|^nm/.test(s)) return 'Near Mint'; if (/gem|^m$|^mint/.test(s)) return 'Mint'; if (/light|^lp|excellent|^ex$|^sp/.test(s)) return 'Let brugt'; if (/moderate|^mp|good|^gd/.test(s)) return 'Brugt'; if (/heav|^hp|damage|dmg|poor|played|^pl/.test(s)) return 'Slidt'; return 'Near Mint'; }
+function impVariant(s){ s = String(s || '').toLowerCase(); return /reverse/.test(s) ? 'reverse' : /1st|first/.test(s) ? 'firstEdition' : /holo|foil/.test(s) && !/non/.test(s) ? 'holo' : 'normal'; }
+function impStart(text, fname){
+  if (/^\s*\{/.test(text)){ try { const d = JSON.parse(text); if (Array.isArray(d.entries)){ const blob = new File([text], fname || 'backup.json'); importData(blob); return; } } catch(e){} }
+  const {rows, delim} = parseCsv(text);
+  if (!rows.length){ toast('Filen er tom.'); return; }
+  let header = null, body = rows, map = {};
+  if (delim){ const m = autoMap(rows[0]); if (m.name != null || m.number != null){ header = rows[0]; body = rows.slice(1); map = m; } }
+  S.imp = {phase:'map', fname:fname || '', header, body, map, coll:'binder', dupe:'add'};
+  go({type:'import'});
+}
+async function impMatch(){
+  const I = S.imp; I.phase = 'busy'; I.msg = 'Henter kortdatabasen …'; render();
+  let idx; try { idx = await loadIndex(); } catch(e){ I.phase = 'map'; toast('Kunne ikke hente kortdatabasen. Prøv igen.'); render(); return; }
+  const match = impMatcher(idx), m = I.map, get = (r, k) => m[k] != null ? (r[m[k]] || '') : '';
+  const sets = {}; (await getSets('en').catch(() => [])).forEach(s => sets[s.id] = s);
+  const out = [];
+  for (let i = 0; i < I.body.length; i++){
+    const r = I.body[i];
+    let row = I.header ? {name:get(r, 'name'), set:get(r, 'set'), number:get(r, 'number'), qty:parseInt(get(r, 'qty'), 10) || 1, cond:get(r, 'cond'), variant:get(r, 'variant'), buy:get(r, 'buy'), grade:get(r, 'grade'), lang:get(r, 'lang')} : {...parseLine(r.join(' ')), cond:'', variant:'', buy:'', grade:'', lang:''};
+    if (!row.name && !row.number) continue;
+    if (!row.number && /\d+\s*\/\s*\d+/.test(row.name)){ const p = parseLine(row.name); row = {...row, name:p.name, number:p.number}; }
+    const hit = match(row);
+    out.push({row, hit, on:!!hit, i});
+    if (i % 200 === 0){ I.msg = 'Finder kort ' + (i + 1) + ' af ' + I.body.length + ' …'; render(); await new Promise(res => setTimeout(res, 0)); }
+  }
+  I.items = out; I.sets = sets; I.phase = 'review'; I.show = out.some(x => x.hit && !x.hit.sure) ? 'unsure' : out.some(x => !x.hit) ? 'none' : 'ok'; render();
+}
+function vImport(){
+  const I = S.imp;
+  if (!I) return `<div class="col">${back()}<h1>Overfør kort fra en anden app</h1>
+  <p class="small mut" style="margin:0">Har du scannet dine kort i en anden app, behøver du ikke scanne dem igen. Eksportér samlingen fra den anden app, og hent filen ind her.</p>
+  <div class="box col"><h3>1. Eksportér fra den anden app</h3><p class="small mut" style="margin:0">Find "Export", "Eksportér" eller "Download CSV" i den anden app – ofte under indstillinger eller samlingens menu. Det virker med de fleste apps og regneark, f.eks. Collectr, TCGplayer, Dragon Shield og ManaBox, og med Excel eller Google Sheets gemt som CSV.</p></div>
+  <div class="box col"><h3>2. Hent filen ind</h3><label class="btn full" for="impIn">Vælg fil (CSV eller tekst)</label><span class="tiny mut">Appen finder selv navn, sæt, nummer, antal, stand og købspris.</span></div>
+  <div class="box col"><h3>Eller indsæt en liste</h3><textarea class="i" id="impText" rows="5" placeholder="2 Charizard ex 223/197 Obsidian Flames&#10;Umbreon VMAX 215/203 Evolving Skies"></textarea><button class="btn ghost" data-act="impPaste">Find kortene</button></div></div>`;
+  if (I.phase === 'busy') return `<div class="col">${back()}<h1>Overfør kort</h1>${spinner(I.msg || 'Arbejder …')}</div>`;
+  if (I.phase === 'map'){
+    const sample = I.body.slice(0, 3);
+    return `<div class="col">${back()}<h1>Overfør kort</h1>
+    <p class="small mut" style="margin:0">${esc(I.fname)} · ${I.body.length} linjer</p>
+    ${I.header ? `<div class="box col"><h3>Hvilke kolonner er hvad?</h3><p class="small mut" style="margin:0">Appen har gættet. Ret det, hvis noget er forkert. Kortnavn og nummer er de vigtigste – sæt gør det mere præcist.</p>
+      ${IMP_FIELDS.map(([k, l]) => `<label class="f">${l}<select class="i" data-im="${k}"><option value="">– ingen –</option>${I.header.map((h, i) => `<option value="${i}"${I.map[k] === i ? ' selected' : ''}>${esc(h)}${sample[0] && sample[0][i] ? ' (f.eks. ' + esc(String(sample[0][i]).slice(0, 24)) + ')' : ''}</option>`).join('')}</select></label>`).join('')}</div>`
+    : `<div class="box col"><h3>Liste uden kolonner</h3><p class="small mut" style="margin:0">Appen læser hver linje som f.eks. "2 Charizard ex 223/197 Obsidian Flames": antal, navn, nummer og sæt.</p><div class="tiny mut">${sample.map(r => esc(r.join(' '))).join('<br>')}</div></div>`}
+    <button class="btn full" data-act="impMatch" ${I.header && I.map.name == null && I.map.number == null ? 'disabled' : ''}>Find kortene</button></div>`;
+  }
+  const it = I.items || [], ok = it.filter(x => x.hit && x.hit.sure), unsure = it.filter(x => x.hit && !x.hit.sure), none = it.filter(x => !x.hit);
+  const chosen = it.filter(x => x.on && x.hit), cnt = chosen.reduce((a, x) => a + (x.row.qty || 1), 0);
+  const list = I.show === 'none' ? none : I.show === 'ok' ? ok : unsure;
+  const rowHtml = x => { const c = x.hit && x.hit.c, s = c && I.sets[setOf(c.id)];
+    return `<div class="li" style="align-items:center">${c ? `<button class="mcheck" data-act="impToggle" data-v="${x.i}" aria-pressed="${x.on}" aria-label="Medtag ${esc(c.name)}">${x.on ? '✓' : ''}</button>${artEl(c.image, c.name)}` : ''}<div class="grow"><div class="b">${esc(c ? c.name : x.row.name || '?')}${(x.row.qty || 1) > 1 ? ' ×' + x.row.qty : ''}</div><div class="tiny mut">${c ? esc((s && s.name) || c.setName || '') + ' · ' + esc(c.localId) : 'Ikke fundet'}</div><div class="tiny mut">Fra filen: ${esc([x.row.name, x.row.number, x.row.set].filter(Boolean).join(' · '))}</div></div></div>`; };
+  return `<div class="col">${back()}<h1>Overfør kort</h1>
+  <div class="kpis"><div class="kpi"><span class="tiny mut">Fundet</span><b class="up">${ok.length}</b></div><div class="kpi"><span class="tiny mut">Usikre</span><b>${unsure.length}</b></div><div class="kpi"><span class="tiny mut">Ikke fundet</span><b class="${none.length ? 'down' : ''}">${none.length}</b></div></div>
+  <div class="pills"><button class="pill" data-act="impShow" data-v="unsure" aria-pressed="${I.show === 'unsure'}">Usikre ${unsure.length}</button><button class="pill" data-act="impShow" data-v="none" aria-pressed="${I.show === 'none'}">Ikke fundet ${none.length}</button><button class="pill" data-act="impShow" data-v="ok" aria-pressed="${I.show === 'ok'}">Fundet ${ok.length}</button></div>
+  <p class="small mut" style="margin:0">${I.show === 'unsure' ? 'Appen er ikke helt sikker på disse. Fjern fluebenet ved dem, der er forkerte – du kan rette dem bagefter i samlingen.' : I.show === 'none' ? 'Disse kort kunne appen ikke finde. Søg efter dem manuelt bagefter.' : 'Disse passer på navn, nummer og sæt.'}</p>
+  ${list.slice(0, 80).map(rowHtml).join('') || '<div class="box"><span class="small mut">Ingen her.</span></div>'}
+  ${list.length > 80 ? `<span class="tiny mut">Viser 80 af ${list.length}.</span>` : ''}
+  <div class="box col"><label class="f">Læg kortene i<select class="i" data-im="coll">${Object.entries(collMap()).map(([k, n]) => `<option value="${esc(k)}"${I.coll === k ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+  <label class="f">Kort, du allerede har<select class="i" data-im="dupe"><option value="add"${I.dupe === 'add' ? ' selected' : ''}>Læg dem til (flere eksemplarer)</option><option value="skip"${I.dupe === 'skip' ? ' selected' : ''}>Spring dem over</option></select></label></div>
+  <button class="btn full" data-act="impDo" ${cnt ? '' : 'disabled'}>Overfør ${cnt} kort</button>
+  <span class="tiny mut" style="text-align:center">Priserne hentes bagefter i baggrunden. Det kan tage et par minutter ved mange kort.</span></div>`;
+}
+function impDo(){
+  const I = S.imp; if (!I || !I.items) return;
+  const have = new Set(S.data.entries.filter(e => e.coll !== 'wish').map(e => (e.api || 'en') + ':' + e.cardId));
+  const merged = new Map(); let skipped = 0;
+  I.items.filter(x => x.on && x.hit).forEach(x => {
+    const c = x.hit.c, r = x.row;
+    if (I.dupe === 'skip' && have.has('en:' + c.id)){ skipped++; return; }
+    const cond = impCond(r.cond), variant = impVariant(r.variant), buyRaw = parseFloat(String(r.buy).replace(/[^\d.,-]/g, '').replace(',', '.')) || 0;
+    const k = c.id + '|' + cond + '|' + variant + '|' + buyRaw;
+    if (merged.has(k)){ merged.get(k).qty += r.qty || 1; return; }
+    const s = I.sets[setOf(c.id)];
+    const e = newEntry({cardId:c.id, api:'en', name:c.name, setId:setOf(c.id), setName:(s && s.name) || c.setName, localId:c.localId, official:s && s.official, image:c.image, game:'pokemon', qty:r.qty || 1, cond, variant}, I.coll, 'Overført' + (I.fname ? ' fra ' + I.fname : ''), buyRaw ? fromCur(buyRaw) : 0);
+    merged.set(k, e);
+  });
+  const list = [...merged.values()], n = list.reduce((a, e) => a + e.qty, 0);
+  S.data.entries.push(...list); S.imp = null; save();
+  S.tab = 'samling'; S.coll = 'all'; S.view = null; render(); window.scrollTo(0, 0);
+  toast(n + ' kort er overført' + (skipped ? ', ' + skipped + ' sprunget over' : '') + '. Priserne hentes nu.');
+  setTimeout(() => refreshPrices(), 1500);
+}
+
 /* ---------- visninger ---------- */
 function vSamling(){
   const all = S.data.entries, held = all.filter(e => e.coll !== 'wish');
@@ -1027,14 +1188,14 @@ function vSamling(){
   <div class="box col" style="gap:4px"><div class="row between"><span class="small mut">Samlet værdi</span>${S.refreshing ? '<span class="tiny mut">Opdaterer priser …</span>' : `<button class="btn text tiny" data-act="refresh" style="min-height:32px">Opdater priser</button>`}</div>
   <span class="big">${kr(total)}</span>
   <span class="small mut">${cnt} kort · investeret ${kr(paid)} · <b class="${total - paid >= 0 ? 'up' : 'down'}">${sgn(total - paid)}</b></span></div>
-  <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="saet">Alle sæt</button><button class="btn ghost" data-act="boosters">Boosterpakker</button><button class="btn ghost" data-act="calendar">Nye sæt</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button></div>
+  <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="saet">Alle sæt</button><button class="btn ghost" data-act="boosters">Boosterpakker</button><button class="btn ghost" data-act="calendar">Nye sæt</button><button class="btn ghost" data-act="impOpen">Overfør kort</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button></div>
   <div class="pills" role="group" aria-label="Vælg samling">${[['all','Alle']].concat(Object.entries(cm)).map(([k, l]) => `<button class="pill" data-act="coll" data-v="${esc(k)}" aria-pressed="${S.coll === k}">${esc(l)} ${k === 'all' ? all.length : all.filter(e => e.coll === k).length}</button>`).join('')}<button class="pill" data-act="collNew" aria-label="Ny samling">+ Ny samling</button></div>
   ${ce ? `<div class="box col"><h3>${ce.id ? 'Omdøb samlingen' : 'Ny samling'}</h3><input class="i" id="collName" data-f="collName" value="${esc(ce.name)}" maxlength="30" placeholder="F.eks. Charizard-samling eller Byttekort" aria-label="Navn på samlingen"><div class="row"><button class="btn" data-act="collSave">Gem</button><button class="btn text" data-act="collCancel">Fortryd</button></div></div>`
   : custom ? `<div class="row wrapr"><button class="btn text small" data-act="collRename">Omdøb</button><button class="btn text small down" data-act="collDel">${S.delArm ? 'Tryk igen – kortene flyttes til Binderen' : 'Slet samlingen'}</button></div>` : ''}
   <div class="row"><input class="i grow" type="search" data-f="filter" value="${esc(S.filter)}" placeholder="Søg i din samling" aria-label="Søg i din samling">
   <select class="i" style="width:auto" data-f="sort" aria-label="Sortér">${[['value','Værdi'],['name','Navn'],['new','Nyeste'],['set','Sæt og nummer']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
   ${list.length ? viewToggle() + (S.bmode === 'binder' ? binderHtml(pockets, 'samling:' + S.coll) : `<div class="cards">${tiles}</div>`)
-  : `<div class="box col" style="align-items:flex-start"><h2>${all.length ? (custom && !f ? 'Samlingen er tom' : 'Ingen kort matcher') : 'Din samling er tom'}</h2><p class="mut" style="margin:0">${custom ? 'Åbn et kort og vælg samlingen under "Dit eksemplar", eller vælg den, når du tilføjer et kort.' : 'Scan dit første kort med kameraet, eller søg efter det.'}</p><div class="row wrapr"><button class="btn" data-act="tab" data-v="scan">Scan kort</button><button class="btn ghost" data-act="tab" data-v="sog">Søg kort</button></div></div>`}
+  : `<div class="box col" style="align-items:flex-start"><h2>${all.length ? (custom && !f ? 'Samlingen er tom' : 'Ingen kort matcher') : 'Din samling er tom'}</h2><p class="mut" style="margin:0">${custom ? 'Åbn et kort og vælg samlingen under "Dit eksemplar", eller vælg den, når du tilføjer et kort.' : 'Scan dit første kort med kameraet, eller søg efter det.'}</p><div class="row wrapr"><button class="btn" data-act="tab" data-v="scan">Scan kort</button><button class="btn ghost" data-act="tab" data-v="sog">Søg kort</button>${all.length ? '' : '<button class="btn ghost" data-act="impOpen">Overfør fra en anden app</button>'}</div></div>`}
   </div>`;
 }
 /* --- digital binder: 3 × 3 lommer pr. side --- */
@@ -1548,7 +1709,7 @@ function vProfil(){
   <div class="box col"><h3>Skift adgangskode</h3><label class="f">Ny adgangskode<input class="i" type="password" id="newPass" autocomplete="new-password" minlength="8"></label><span class="tiny mut">Mindst 8 tegn.</span><button class="btn ghost" data-act="changePass">Gem ny adgangskode</button></div>
   <div class="box col"><h3>Læg appen på hjemmeskærmen</h3><p class="small mut" style="margin:0"><b>iPhone:</b> tryk på Del-knappen i Safari og vælg “Føj til hjemmeskærm”.<br><b>Android:</b> tryk på menuen ⋮ i Chrome og vælg “Installer app”.</p></div>
   <div class="box col"><h3>Backup</h3><p class="small mut" style="margin:0">Din samling (${n} kort) ligger på din konto${S.syncErr ? ' – <b class="down">seneste gemning fejlede, prøver igen</b>' : ''}. Du kan også gemme en kopi som fil.</p>
-  <button class="btn ghost" data-act="export">Gem backup-fil</button><label class="btn ghost" for="importIn">Hent fra backup-fil</label></div>
+  <button class="btn ghost" data-act="export">Gem backup-fil</button><label class="btn ghost" for="importIn">Hent fra backup-fil</label><button class="btn ghost" data-act="impOpen">Overfør kort fra en anden app</button></div>
   <div class="box col"><h3>Om data</h3><p class="small mut" style="margin:0">Kortdata, billeder og priser kommer fra <a href="https://tcgdex.dev" target="_blank" rel="noopener" style="color:var(--link)">TCGdex</a> (Cardmarket og TCGplayer). Billederne tilhører The Pokémon Company. Din konto og samling gemmes hos Supabase i EU.</p></div>
   <button class="btn ghost full" data-act="logout">Log ud</button>
   <div class="box col" style="border:1px solid var(--down)"><h3 class="down">Slet konto</h3><p class="small mut" style="margin:0">Sletter din konto, din samling og dine venskaber for altid. Kvitteringer, du har med andre, bliver hos dem.</p>
@@ -1673,7 +1834,7 @@ function render(){
   if (!v && !S.sheet && S.tab === 'scan' && S.scan.phase === 'live' && stream && $('#vid') && app.dataset.live === '1'){ updateBadges(); return; }
   app.dataset.live = (!v && S.tab === 'scan' && S.scan.phase === 'live') ? '1' : '';
   let html;
-  if (v){ html = v.type === 'card' ? vCard() : v.type === 'entry' ? vEntry() : v.type === 'set' ? vSet() : v.type === 'sell' ? vSell() : v.type === 'receipt' ? vReceipt() : v.type === 'friend' ? vFriend() : v.type === 'myqr' ? vMyQr() : v.type === 'scanqr' ? vScanQr() : v.type === 'addfriend' ? vAddFriend() : v.type === 'boosters' ? vBoosters() : v.type === 'booster' ? vBooster() : v.type === 'calendar' ? vCalendar() : v.type === 'multi' ? vMulti() : v.type === 'grade' ? vGrade() : v.type === 'trade' ? vTrade() : ''; }
+  if (v){ html = v.type === 'card' ? vCard() : v.type === 'entry' ? vEntry() : v.type === 'set' ? vSet() : v.type === 'sell' ? vSell() : v.type === 'receipt' ? vReceipt() : v.type === 'friend' ? vFriend() : v.type === 'myqr' ? vMyQr() : v.type === 'scanqr' ? vScanQr() : v.type === 'addfriend' ? vAddFriend() : v.type === 'boosters' ? vBoosters() : v.type === 'booster' ? vBooster() : v.type === 'calendar' ? vCalendar() : v.type === 'multi' ? vMulti() : v.type === 'grade' ? vGrade() : v.type === 'trade' ? vTrade() : v.type === 'import' ? vImport() : ''; }
   else html = ({home:vHome, scan:vScan, sog:vSog, saet:vSaet, stat:vStat, venner:vVenner, kvit:vKvit, profil:vProfil, noter:vNoter})[S.tab]?.() ?? vSamling();
   // kameraet må ikke tegnes om (det blinker og mister billedet), så vi flytter det levende video-element over i den nye side
   const oldVid = $('#vid');
@@ -2338,6 +2499,12 @@ document.addEventListener('click', async ev => {
     case 'trade': startTrade(v); return;
     case 'tPick': { const t = S.trade, k = b.dataset.k; t[k] = t[k].includes(v) ? t[k].filter(x => x !== v) : t[k].concat(v); const y = window.scrollY; render(); window.scrollTo(0, y); return; }
     case 'tSend': tradeSend(); return;
+    case 'impMatch': impMatch(); return;
+    case 'impToggle': { const x = S.imp.items.find(y => y.i === +v); if (x) x.on = !x.on; const y = window.scrollY; render(); window.scrollTo(0, y); return; }
+    case 'impShow': S.imp.show = v; break;
+    case 'impDo': impDo(); return;
+    case 'impPaste': { const t = ($('#impText') || {}).value || ''; if (!t.trim()){ toast('Indsæt din liste først.'); return; } impStart(t, ''); return; }
+    case 'impOpen': S.imp = null; go({type:'import'}); return;
     case 'tAccept': answerTrade(true); return;
     case 'tReject': answerTrade(false); return;
     default: return;
@@ -2365,6 +2532,8 @@ document.addEventListener('change', ev => {
   if (t.id === 'fileIn' || t.id === 'camIn'){ fromFile(t.files[0]); t.value = ''; return; }
   if (t.id === 'importIn'){ importData(t.files[0]); t.value = ''; return; }
   if (t.id === 'gradeIn'){ gradeAi(t.files[0]); t.value = ''; return; }
+  if (t.id === 'impIn'){ const f = t.files[0]; t.value = ''; if (!f) return; if (/\.(xlsx|xls|numbers)$/i.test(f.name)){ toast('Gem regnearket som CSV først (Filer → Eksportér → CSV).'); return; } const r = new FileReader(); r.onload = () => impStart(String(r.result), f.name); r.readAsText(f); return; }
+  if (t.dataset.im && S.imp){ if (t.dataset.im === 'coll' || t.dataset.im === 'dupe') S.imp[t.dataset.im] = t.value; else { if (t.value === '') delete S.imp.map[t.dataset.im]; else S.imp.map[t.dataset.im] = +t.value; render(); } return; }
   if (t.dataset.mi != null && S.multi && t.value){ const it = S.multi.items[+t.dataset.mi], a = it && it.alt.find(x => x.id === t.value); if (a){ it.alt = [it.c].concat(it.alt.filter(x => x.id !== a.id)); it.c = a; it.on = true; render(); } return; }
   if (t.dataset.g && S.grade){ S.grade[t.dataset.g] = t.value; render(); return; }
   if (!user) return;

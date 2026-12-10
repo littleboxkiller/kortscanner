@@ -958,4 +958,10 @@ T = [
 ("Trin 5: Det klarer appen", "Step 5: The app takes care of the rest", "ステップ5：あとはアプリにお任せ"),
 ("Har du ingen fil? Indsæt en liste", "No file? Paste a list", "ファイルがない？リストを貼り付け"),
 ("Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.", "Type or paste one card per line: quantity, name, number and set.", "1行に1枚ずつ入力または貼り付けてください：枚数・名前・番号・セット。"),
+
+("Glem mig på denne telefon", "Forget me on this phone", "この端末でログイン状態を解除"),
+("Husk mig på denne telefon", "Remember me on this phone", "この端末でログイン状態を保持"),
+("Du bliver husket på denne telefon i 7 dage efter sidste brug.", "You'll be remembered on this phone for 7 days after last use.", "最後の利用から7日間、この端末でログイン状態を保持します。"),
+("Du skal logge ind igen, næste gang appen åbnes.", "You'll need to log in again next time the app opens.", "次回アプリを開くときに再ログインが必要です。"),
+("Du skal logge ind igen, når appen lukkes.", "You'll need to log in again when the app closes.", "アプリを閉じると再ログインが必要です。"),
 ]

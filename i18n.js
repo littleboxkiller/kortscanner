@@ -887,7 +887,12 @@ window.I18N = {
 "Tryk \"Gennemse\" eller \"Filer\", og find filen. Den ender typisk på .csv eller .txt.": "Tap \"Browse\" or \"Files\" and find the file. It usually ends in .csv or .txt.",
 "Trin {0} Det klarer appen": "Step {0} The app takes care of the rest",
 "Har du ingen fil? Indsæt en liste": "No file? Paste a list",
-"Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.": "Type or paste one card per line: quantity, name, number and set."
+"Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.": "Type or paste one card per line: quantity, name, number and set.",
+"Glem mig på denne telefon": "Forget me on this phone",
+"Husk mig på denne telefon": "Remember me on this phone",
+"Du bliver husket på denne telefon i {0} dage efter sidste brug.": "You'll be remembered on this phone for {0} days after last use.",
+"Du skal logge ind igen, næste gang appen åbnes.": "You'll need to log in again next time the app opens.",
+"Du skal logge ind igen, når appen lukkes.": "You'll need to log in again when the app closes."
 },
 "ja": {
 "Til startsiden": "ホームへ",
@@ -1775,6 +1780,11 @@ window.I18N = {
 "Tryk \"Gennemse\" eller \"Filer\", og find filen. Den ender typisk på .csv eller .txt.": "「ブラウズ」または「ファイル」をタップしてファイルを探してください。通常は .csv か .txt で終わります。",
 "Trin {0} Det klarer appen": "ステップ{0}：あとはアプリにお任せ",
 "Har du ingen fil? Indsæt en liste": "ファイルがない？リストを貼り付け",
-"Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.": "1行に1枚ずつ入力または貼り付けてください：枚数・名前・番号・セット。"
+"Skriv eller indsæt ét kort pr. linje: antal, navn, nummer og sæt.": "1行に1枚ずつ入力または貼り付けてください：枚数・名前・番号・セット。",
+"Glem mig på denne telefon": "この端末でログイン状態を解除",
+"Husk mig på denne telefon": "この端末でログイン状態を保持",
+"Du bliver husket på denne telefon i {0} dage efter sidste brug.": "最後の利用から{0}日間、この端末でログイン状態を保持します。",
+"Du skal logge ind igen, næste gang appen åbnes.": "次回アプリを開くときに再ログインが必要です。",
+"Du skal logge ind igen, når appen lukkes.": "アプリを閉じると再ログインが必要です。"
 }
 };

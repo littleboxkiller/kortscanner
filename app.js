@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '34';
+const APP_VERSION = '35';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 // alle samlinger: de faste + dem man selv har oprettet (gemt i meta-rækken)
@@ -1758,7 +1758,7 @@ function vProfil(){
   <button class="li" data-act="toggleShare" aria-pressed="${!!p.share_collection}" style="border:1px solid var(--line)"><span style="width:24px;height:24px;border-radius:6px;border:2px solid ${p.share_collection ? 'var(--acc)' : 'var(--mut)'};background:${p.share_collection ? 'var(--acc)' : 'transparent'};color:var(--accInk);display:grid;place-items:center;flex:none" aria-hidden="true">${p.share_collection ? '✓' : ''}</span><span><b>Del min samling med venner</b><br><span class="tiny mut">Venner kan se dine kort og din ønskeliste – aldrig købspriser eller noter.</span></span></button></div>
   ${badgesBox()}
   <div class="box col"><h3>Korttype</h3><p class="small mut" style="margin:0">Du samler på: <b>${esc(curGame().name)}</b>. Flere korttyper kommer senere.</p><button class="btn ghost" data-act="pickGame">Skift korttype</button></div>
-  <div class="box col"><h3>Log ind</h3><p class="small mut" style="margin:0">${remembered() ? 'Du er husket på denne telefon i 7 dage efter sidste brug.' : 'Du skal logge ind igen, når appen lukkes. Vælg "Husk mig" ved næste login for at blive husket i 7 dage.'}</p></div>
+  <div class="box col"><h3>Log ind</h3><p class="small mut" style="margin:0">${remembered() ? 'Du er husket på denne telefon i 7 dage efter sidste brug.' : 'Du skal logge ind igen, når appen lukkes.'}</p><button class="btn ghost" data-act="remToggle">${remembered() ? 'Glem mig på denne telefon' : 'Husk mig på denne telefon'}</button></div>
   <div class="row wrapr"><button class="btn ghost" data-act="tab" data-v="venner">Venner</button><button class="btn ghost" data-act="tab" data-v="kvit">Kvitteringer</button><button class="btn ghost" data-act="tab" data-v="noter">Beskeder</button></div>
   <div class="box col"><h3>Skift adgangskode</h3><label class="f">Ny adgangskode<input class="i" type="password" id="newPass" autocomplete="new-password" minlength="8"></label><span class="tiny mut">Mindst 8 tegn.</span><button class="btn ghost" data-act="changePass">Gem ny adgangskode</button></div>
   <div class="box col"><h3>Læg appen på hjemmeskærmen</h3><p class="small mut" style="margin:0"><b>iPhone:</b> tryk på Del-knappen i Safari og vælg “Føj til hjemmeskærm”.<br><b>Android:</b> tryk på menuen ⋮ i Chrome og vælg “Installer app”.</p></div>
@@ -2560,6 +2560,7 @@ document.addEventListener('click', async ev => {
     case 'impPaste': { const t = ($('#impText') || {}).value || ''; if (!t.trim()){ toast('Indsæt din liste først.'); return; } impStart(t, ''); return; }
     case 'impOpen': S.imp = null; go({type:'import'}); return;
     case 'impApp': S.impApp = v; break;
+    case 'remToggle': { const on = !remembered(); markLogin(on); toast(on ? 'Du bliver husket på denne telefon i 7 dage efter sidste brug.' : 'Du skal logge ind igen, næste gang appen åbnes.'); break; }
     case 'tAccept': answerTrade(true); return;
     case 'tReject': answerTrade(false); return;
     default: return;
@@ -2681,7 +2682,7 @@ async function start(){
   const {data} = await sb.auth.getSession();
   if (data && data.session){
     // har man valgt "Husk mig" (inden for 7 dage), eller er man logget ind i dette besøg, går man direkte ind
-    if (remembered() || thisVisit() || fromEmailLink){ if (fromEmailLink){ try { sessionStorage.setItem(SESS_KEY, '1'); } catch(e){} } touchRemember(); enterApp(data.session.user); }
+    if (remembered() || thisVisit() || fromEmailLink){ if (fromEmailLink && !remembered()) markLogin(lsGet(REM_PREF) !== '0'); touchRemember(); enterApp(data.session.user); }
     else { await sb.auth.signOut({scope:'local'}).catch(() => {}); authScreen('login'); }
   } else authScreen('login');
 }
@@ -2736,7 +2737,7 @@ function authScreen(mode, msg, ok){
   ${mode !== 'newpass' ? `<label class="f">E-mail<input class="i" id="aEmail" type="email" autocomplete="email" inputmode="email" required></label>` : ''}
   ${mode !== 'forgot' ? `<label class="f">${mode === 'newpass' ? 'Ny adgangskode' : 'Adgangskode'}<input class="i" id="aPass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" minlength="8" required></label>` : ''}
   ${mode === 'signup' || mode === 'newpass' ? '<span class="tiny mut">Mindst 8 tegn.</span>' : ''}
-  ${mode === 'login' ? `<label class="check"><input type="checkbox" id="aRemember" ${lsGet(REM_PREF) === '1' ? 'checked' : ''}><span><b>Husk mig</b><br><span class="tiny mut">Du forbliver logget ind i 7 dage efter sidste brug.</span></span></label>` : ''}
+  ${mode === 'login' ? `<label class="check"><input type="checkbox" id="aRemember" ${lsGet(REM_PREF) === '0' ? '' : 'checked'}><span><b>Husk mig</b><br><span class="tiny mut">Du forbliver logget ind i 7 dage efter sidste brug.</span></span></label>` : ''}
   ${msg ? `<div class="note ${ok ? '' : 'down'}" role="alert">${esc(msg)}</div>` : ''}
   <button class="btn full" type="submit" id="aBtn">${btn}</button>
   ${mode === 'login' ? `<button class="btn text" type="button" data-auth="forgot">Glemt adgangskode?</button><div class="row" style="justify-content:center;gap:4px"><span class="mut small">Ny bruger?</span><button class="btn text" type="button" data-auth="signup">Opret konto</button></div>` : ''}
@@ -2758,7 +2759,7 @@ function authScreen(mode, msg, ok){
       } else if (mode === 'signup'){
         const {data, error} = await sb.auth.signUp({email, password:pass, options:{emailRedirectTo:backUrl}});
         if (error) return authScreen('signup', /registered|exists/i.test(error.message) ? 'Der findes allerede en konto med den e-mail. Log ind i stedet.' : /rate|limit/i.test(error.message) ? 'Der er sendt for mange mails lige nu. Prøv igen om lidt.' : 'Kontoen kunne ikke oprettes: ' + error.message);
-        if (data.session){ markLogin(false); gamePicker(() => enterApp(data.user)); }
+        if (data.session){ markLogin(lsGet(REM_PREF) !== '0'); gamePicker(() => enterApp(data.user)); }
         else authScreen('login', 'Næsten færdig! Vi har sendt en mail til ' + email + '. Tryk på linket i mailen, og log så ind her.', true);
       } else if (mode === 'forgot'){
         const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo:backUrl});
@@ -2767,7 +2768,7 @@ function authScreen(mode, msg, ok){
       } else if (mode === 'newpass'){
         const {data, error} = await sb.auth.updateUser({password:pass});
         if (error) return authScreen('newpass', 'Adgangskoden kunne ikke gemmes. Prøv igen.');
-        toast('Din nye adgangskode er gemt.'); markLogin(false); enterApp(data.user);
+        toast('Din nye adgangskode er gemt.'); markLogin(lsGet(REM_PREF) !== '0'); enterApp(data.user);
       }
     } catch(e){ authScreen(mode, 'Ingen forbindelse. Tjek internettet og prøv igen.'); }
   };

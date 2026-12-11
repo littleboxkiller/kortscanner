@@ -4,7 +4,7 @@
 (() => {
 'use strict';
 const APIS = {en:'https://api.tcgdex.net/v2/en', ja:'https://api.tcgdex.net/v2/ja'};
-const APP_VERSION = '35';
+const APP_VERSION = '36';
 const EUR_DKK = 7.46; // kronen er bundet til euroen (centralkurs 7,46038)
 const COLLS = {binder:'Binder', sale:'Til salg', wish:'Ønskeliste'};
 // alle samlinger: de faste + dem man selv har oprettet (gemt i meta-rækken)
@@ -2763,7 +2763,7 @@ function authScreen(mode, msg, ok){
         else authScreen('login', 'Næsten færdig! Vi har sendt en mail til ' + email + '. Tryk på linket i mailen, og log så ind her.', true);
       } else if (mode === 'forgot'){
         const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo:backUrl});
-        if (error) return authScreen('forgot', /rate|limit/i.test(error.message) ? 'Der er sendt for mange mails lige nu. Prøv igen om lidt.' : 'Kunne ikke sende mailen. Prøv igen.');
+        if (error) return authScreen('forgot', /rate|limit/i.test(error.message) ? 'Der er sendt for mange mails lige nu. Prøv igen om lidt.' : 'Kunne ikke sende mailen. Prøv igen. (' + String(error.message || error.status || '').slice(0, 120) + ')');
         authScreen('login', 'Hvis der findes en konto med den e-mail, har vi sendt et link til at vælge en ny adgangskode.', true);
       } else if (mode === 'newpass'){
         const {data, error} = await sb.auth.updateUser({password:pass});
